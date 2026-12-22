@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/go-faster/couch/internal/containerdstore"
+	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/multicast"
+	"github.com/go-faster/couch/internal/protocol"
+	"github.com/go-faster/couch/internal/repairhttp"
+	"github.com/go-faster/couch/internal/transfer"
+)
+
+type agentOptions struct {
+	output              string
+	containerdSocket    string
+	containerdNamespace string
+	stagingDir          string
+	interfaceName       string
+	fallbackURL         string
+	multicastIdle       time.Duration
+	noMulticast         bool
+}
+
+func receive(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("couch agent", flag.ContinueOnError)
+	manifestPath := flags.String("manifest", "", "path to the transfer manifest")
+	controlURL := flags.String("coordinator", "", "HTTP coordinator base URL")
+	id := flags.String("id", "", "target agent ID registered with the coordinator")
+	timeout := flags.Duration("timeout", 2*time.Minute, "time allowed for setup, transfer, and verification")
+	var options agentOptions
+	flags.StringVar(&options.output, "output", "", "destination file (must not exist)")
+	flags.StringVar(&options.containerdSocket, "containerd-socket", "", "commit the verified blob via this containerd socket")
+	flags.StringVar(&options.containerdNamespace, "containerd-namespace", "default", "containerd content namespace")
+	flags.StringVar(&options.stagingDir, "staging-dir", "", "temporary directory for containerd transfers (default: system temp)")
+	flags.StringVar(&options.interfaceName, "interface", "", "incoming multicast interface (default: system route)")
+	flags.StringVar(&options.fallbackURL, "fallback-url", "", "HTTP fallback base URL")
+	flags.DurationVar(&options.multicastIdle, "multicast-idle", 5*time.Second, "time without a new chunk before fallback")
+	flags.BoolVar(&options.noMulticast, "no-multicast", false, "use the fallback URL immediately")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if (options.output == "") == (options.containerdSocket == "") || flags.NArg() != 0 {
+		return errors.New("agent requires either -output or -containerd-socket")
+	}
+	if options.stagingDir != "" && options.containerdSocket == "" {
+		return errors.New("staging-dir requires -containerd-socket")
+	}
+	if (*manifestPath == "") == (*controlURL == "") {
+		return errors.New("agent requires either -manifest or -coordinator")
+	}
+	if (*controlURL == "") != (*id == "") {
+		return errors.New("agent requires -coordinator and -id together")
+	}
+	if *timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	if options.multicastIdle <= 0 {
+		return errors.New("multicast-idle must be positive")
+	}
+	transferCtx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	if *controlURL == "" {
+		m, err := readManifest(*manifestPath)
+		if err != nil {
+			return err
+		}
+		return options.receive(transferCtx, m, nil)
+	}
+	control, err := coordinator.NewClient(*controlURL, *id, nil)
+	if err != nil {
+		return err
+	}
+	m, err := control.Manifest(transferCtx)
+	if err != nil {
+		return fmt.Errorf("get transfer announcement: %w", err)
+	}
+	if options.fallbackURL == "" {
+		options.fallbackURL = *controlURL
+	}
+	receiveErr := options.receive(transferCtx, m, control)
+	result := coordinator.Complete
+	if receiveErr != nil {
+		result = coordinator.Failed
+	}
+	reportCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := control.Report(reportCtx, m.TransferID, result); err != nil {
+		return errors.Join(receiveErr, fmt.Errorf("report transfer result: %w", err))
+	}
+	return receiveErr
+}
+
+func (o agentOptions) receive(ctx context.Context, m protocol.Manifest, control *coordinator.Client) error {
+	var store transfer.ContentStore
+	if o.containerdSocket != "" {
+		client, err := containerdstore.Open(o.containerdSocket, o.containerdNamespace)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = client.Close() }()
+		store = client
+		present, err := store.Has(ctx, m.Digest, m.Size)
+		if err != nil {
+			return err
+		}
+		if present {
+			_, _ = fmt.Fprintf(os.Stderr, "containerd already has sha256:%x\n", m.Digest)
+			return nil
+		}
+	}
+	if o.noMulticast && o.fallbackURL == "" {
+		return errors.New("no-multicast requires -fallback-url for missing content")
+	}
+
+	receiver := transfer.Receiver{MulticastIdle: o.multicastIdle, StagingDir: o.stagingDir}
+	if o.fallbackURL != "" {
+		client, err := repairhttp.NewClient(o.fallbackURL, nil)
+		if err != nil {
+			return err
+		}
+		receiver.Fallback = client
+	}
+
+	var src transfer.Datagrams
+	if !o.noMulticast {
+		ifi, err := interfaceByName(o.interfaceName)
+		if err != nil {
+			return err
+		}
+		conn, err := multicast.Listen(m.Group, ifi)
+		switch {
+		case err == nil:
+			defer func() { _ = conn.Close() }()
+			src = conn
+			_, _ = fmt.Fprintf(os.Stderr, "ready on %s for %x\n", m.Group, m.TransferID)
+			if control != nil {
+				if err := control.Ready(ctx, m.TransferID); err != nil {
+					_, _ = fmt.Fprintf(os.Stderr, "report readiness: %v\n", err)
+				}
+			}
+		case receiver.Fallback != nil:
+			_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback after multicast join failed for %s: %v\n", m.Group, err)
+		default:
+			return fmt.Errorf("join %s: %w", m.Group, err)
+		}
+	}
+	var err error
+	if store != nil {
+		err = receiver.ReceiveToStore(ctx, m, src, store)
+	} else {
+		err = receiver.Receive(ctx, m, o.output, src)
+	}
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "received %d bytes, sha256:%x\n", m.Size, m.Digest)
+	return nil
+}

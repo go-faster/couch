@@ -1,0 +1,57 @@
+# couch
+
+`github.com/go-faster/couch` distributes immutable blobs to many receivers over
+UDP multicast. Payload bytes are opaque. Examples include Nix derivations and
+build outputs, DEB packages, OS images, static files, and OCI layers.
+
+## Commands
+
+```console
+go build ./...
+make test                                           # unit and race tests
+go test -race -tags=integration ./internal/multicast # real UDP on Linux loopback
+make fuzz                                           # packet and manifest parsers
+golangci-lint fmt ./...
+golangci-lint run --build-tags integration ./...
+```
+
+Keep unit tests deterministic. Seed parser fuzzers with the table cases. Put
+tests that require real multicast behind the `integration` build tag.
+
+## Layout
+
+- `cmd/couch` — `prepare` writes a transfer manifest, `distributor` sends,
+  `agent` receives, `serve` provides HTTP repair, and `coordinator` runs a session.
+- `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
+- `internal/protocol` — JSON manifest, binary datagrams, and FEC profile.
+- `internal/multicast` — IPv4 UDP sockets and group membership.
+- `internal/transfer` — send, staging, FEC, fallback interface, and publication.
+- `internal/containerdstore` — optional digest lookup and commit via containerd.
+- `internal/repairhttp` — digest-based HTTP byte-range client and server.
+
+## Protocol invariants
+
+- **One blob per v1 session.** The out-of-band manifest supplies the trusted
+  SHA-256 digest and size, a 16-byte transfer ID, the multicast group, and an
+  optional FEC profile.
+- **Preserve wire compatibility.** Datagrams have a 21-byte header and stay
+  within 1,200 bytes. Data uses marker 1 and a zero-based chunk sequence.
+- **FEC is opt-in.** `rs32-4` sends four parity shards per 32 data chunks.
+  Parity uses marker 2 and its own sequence space. The final block is zero-padded.
+- **Repair only what is missing.** Reconstruct with FEC first. `transfer.Fallback`
+  fetches exact byte ranges by digest. HTTP uses `206` with a matching
+  `Content-Range`. A digest mismatch after multicast can trigger a full fetch.
+- **Publish only verified bytes.** Stage out-of-order chunks, ignore duplicates,
+  and verify the whole blob before publishing. Preserve any existing output.
+- **Lease containerd ingests.** Retain newly committed blobs for 24 hours so an
+  image import can reference them. Use the same namespace for lookup and commit.
+- **Bound the readiness wait.** Start casting when all targets report ready or
+  the deadline expires. Late agents can use HTTP fallback.
+
+## Direction
+
+Keep coordination and transfers format-independent. Artifact resolution,
+storage backends, and installation belong in optional integrations.
+
+See [README.md](README.md) for the current CLI, wire format, and roadmap.
+Local planning notes may be available in `_ref/rnd.md` and `_ref/test.md`.

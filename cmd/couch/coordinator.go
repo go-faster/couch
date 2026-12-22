@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/repairhttp"
+)
+
+func coordinate(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("couch coordinator", flag.ContinueOnError)
+	path := flags.String("file", "", "source file")
+	manifestPath := flags.String("manifest", "", "path to the transfer manifest")
+	agents := flags.String("agents", "", "comma-separated target agent IDs")
+	listen := flags.String("listen", "127.0.0.1:8080", "HTTP control and fallback listen address")
+	readyTimeout := flags.Duration("ready-timeout", 5*time.Second, "maximum wait before casting")
+	completionTimeout := flags.Duration("completion-timeout", 2*time.Minute, "time after casting to collect results")
+	var sender senderOptions
+	sender.flags(flags)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *path == "" || *manifestPath == "" || *agents == "" || flags.NArg() != 0 {
+		return errors.New("coordinator requires -file, -manifest, and -agents")
+	}
+	if sender.rateMiB <= 0 {
+		return errors.New("rate must be positive")
+	}
+	if *readyTimeout < 0 || *completionTimeout <= 0 {
+		return errors.New("ready-timeout must be nonnegative and completion-timeout must be positive")
+	}
+	m, err := readManifest(*manifestPath)
+	if err != nil {
+		return err
+	}
+	targets := strings.Split(*agents, ",")
+	for i, id := range targets {
+		targets[i] = strings.TrimSpace(id)
+	}
+	session, err := coordinator.NewSession(m, targets)
+	if err != nil {
+		return err
+	}
+	f, err := openVerifiedSource(ctx, *path, m)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", *listen)
+	if err != nil {
+		return fmt.Errorf("listen for coordinator: %w", err)
+	}
+	srv := newHTTPServer(session.Handler(repairhttp.Handler(m, f)))
+	_, _ = fmt.Fprintf(os.Stderr, "coordinator listening on %s for %x\n", listener.Addr(), m.TransferID)
+	wait := coordinator.Deadlines{Ready: *readyTimeout, Completion: *completionTimeout}
+	err = runHTTP(ctx, srv, listener, func(ctx context.Context) error {
+		return session.Run(ctx, wait, func(ctx context.Context) error {
+			ready := 0
+			for _, target := range session.Status() {
+				if target.Ready {
+					ready++
+				}
+			}
+			_, _ = fmt.Fprintf(os.Stderr, "starting multicast with %d of %d agents ready\n", ready, len(targets))
+			return sender.cast(ctx, m, f)
+		})
+	})
+	for _, status := range session.Status() {
+		result := status.Result
+		if result == "" {
+			result = "pending"
+		}
+		_, _ = fmt.Fprintf(os.Stderr, "agent %s: %s\n", status.ID, result)
+	}
+	return err
+}
+
+func runHTTP(ctx context.Context, srv *http.Server, listener net.Listener, run func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	served := make(chan error, 1)
+	go func() {
+		err := srv.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		if err != nil {
+			cancel()
+		}
+		served <- err
+	}()
+
+	runErr := run(ctx)
+	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer stop()
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		_ = srv.Close()
+	}
+	return errors.Join(runErr, shutdownErr, <-served)
+}
