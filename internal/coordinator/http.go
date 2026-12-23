@@ -31,9 +31,34 @@ func (s *Session) Handler(repair http.Handler) http.Handler {
 	mux.HandleFunc(transfer+string(Complete), s.report(Complete))
 	mux.HandleFunc(transfer+string(Failed), s.report(Failed))
 	if repair != nil {
-		mux.Handle("/blobs/", repair)
+		mux.HandleFunc("/blobs/", func(w http.ResponseWriter, r *http.Request) {
+			repair.ServeHTTP(&repairResponse{ResponseWriter: w, session: s}, r)
+		})
 	}
 	return mux
+}
+
+type repairResponse struct {
+	http.ResponseWriter
+	session *Session
+	status  int
+}
+
+func (w *repairResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *repairResponse) WriteHeader(status int) {
+	if w.status == 0 && status >= 200 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *repairResponse) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if w.status == 0 || w.status == http.StatusOK || w.status == http.StatusPartialContent {
+		w.session.fallbackBytes.Add(uint64(n))
+	}
+	return n, err
 }
 
 func (s *Session) status(w http.ResponseWriter, _ *http.Request) {

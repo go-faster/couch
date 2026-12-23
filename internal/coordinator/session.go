@@ -46,13 +46,15 @@ const (
 
 // StatusReport is a snapshot of a transfer and its target agents.
 type StatusReport struct {
-	TransferID   string         `json:"transfer_id"`
-	Group        netip.AddrPort `json:"group"`
-	Phase        Phase          `json:"phase"`
-	ProbesSent   uint32         `json:"probes_sent"`
-	ProbeError   string         `json:"probe_error,omitempty"`
-	FallbackOnly bool           `json:"fallback_only,omitempty"`
-	Agents       []AgentStatus  `json:"agents"`
+	TransferID     string         `json:"transfer_id"`
+	Group          netip.AddrPort `json:"group"`
+	Phase          Phase          `json:"phase"`
+	ProbesSent     uint32         `json:"probes_sent"`
+	ProbeError     string         `json:"probe_error,omitempty"`
+	FallbackOnly   bool           `json:"fallback_only,omitempty"`
+	MulticastBytes uint64         `json:"multicast_bytes,omitempty"`
+	FallbackBytes  uint64         `json:"fallback_bytes,omitempty"`
+	Agents         []AgentStatus  `json:"agents"`
 }
 
 // Deadlines bounds preparation and result collection.
@@ -63,19 +65,21 @@ type Deadlines struct {
 
 // Session coordinates one transfer to a fixed set of agents.
 type Session struct {
-	manifest   []byte
-	id         protocol.TransferID
-	transferID string
-	group      netip.AddrPort
-	agents     []AgentStatus
-	byID       map[string]int
-	running    atomic.Bool
-	challenge  [16]byte
-	dispatched chan struct{}
-	firstJoin  chan struct{}
-	allReady   chan struct{}
-	allProbed  chan struct{}
-	allDone    chan struct{}
+	manifest       []byte
+	id             protocol.TransferID
+	transferID     string
+	group          netip.AddrPort
+	agents         []AgentStatus
+	byID           map[string]int
+	running        atomic.Bool
+	challenge      [16]byte
+	dispatched     chan struct{}
+	firstJoin      chan struct{}
+	allReady       chan struct{}
+	allProbed      chan struct{}
+	allDone        chan struct{}
+	multicastBytes atomic.Uint64
+	fallbackBytes  atomic.Uint64
 
 	mu            sync.Mutex
 	phase         Phase
@@ -227,18 +231,25 @@ func (s *Session) Status() []AgentStatus {
 	return s.StatusReport().Agents
 }
 
+// RecordMulticastBytes adds bulk UDP payload bytes, including Couch headers and parity.
+func (s *Session) RecordMulticastBytes(size uint64) {
+	s.multicastBytes.Add(size)
+}
+
 // StatusReport returns a copy of the current status in registration order.
 func (s *Session) StatusReport() StatusReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return StatusReport{
-		TransferID:   s.transferID,
-		Group:        s.group,
-		Phase:        s.phase,
-		ProbesSent:   s.probesSent,
-		ProbeError:   s.probeError,
-		FallbackOnly: s.fallbackOnly,
-		Agents:       append([]AgentStatus{}, s.agents...),
+		TransferID:     s.transferID,
+		Group:          s.group,
+		Phase:          s.phase,
+		ProbesSent:     s.probesSent,
+		ProbeError:     s.probeError,
+		FallbackOnly:   s.fallbackOnly,
+		MulticastBytes: s.multicastBytes.Load(),
+		FallbackBytes:  s.fallbackBytes.Load(),
+		Agents:         append([]AgentStatus{}, s.agents...),
 	}
 }
 

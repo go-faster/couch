@@ -30,6 +30,7 @@ func daemon(ctx context.Context, args []string) error {
 	journalNamespace := flags.String("kube-namespace", "", "namespace of the Kubernetes job journal")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for the job journal (defaults to in-cluster credentials)")
 	var source imageSource
+	flags.BoolVar(&source.limitFallback, "limit-fallback", false, "share the payload rate limit across multicast and HTTP fallback")
 	var tlsFiles mtls.Files
 	tlsFlags(flags, &tlsFiles)
 	var registry registryOptions

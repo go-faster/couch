@@ -1,7 +1,9 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,7 +11,40 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/go-faster/couch/internal/repairhttp"
 )
+
+func TestFallbackByteAccounting(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name        string
+		method      string
+		rangeHeader string
+		status      int
+		bytes       uint64
+	}{
+		{name: "full blob", method: http.MethodGet, status: http.StatusOK, bytes: 5},
+		{name: "range", method: http.MethodGet, rangeHeader: "bytes=1-2", status: http.StatusPartialContent, bytes: 2},
+		{name: "head", method: http.MethodHead, status: http.StatusOK},
+		{name: "invalid range", method: http.MethodGet, rangeHeader: "bytes=20-30", status: http.StatusRequestedRangeNotSatisfiable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			manifest := newTestManifest(t)
+			session, err := NewSession(manifest, []string{"alice"})
+			require.NoError(t, err)
+			repair := repairhttp.Handler(manifest, bytes.NewReader([]byte("couch")))
+			request := httptest.NewRequest(tt.method, fmt.Sprintf("/blobs/sha256:%x", manifest.Digest), http.NoBody)
+			request.Header.Set("Range", tt.rangeHeader)
+			response := httptest.NewRecorder()
+			session.Handler(repair).ServeHTTP(response, request)
+			require.Equal(t, tt.status, response.Code)
+			require.Equal(t, tt.bytes, session.StatusReport().FallbackBytes)
+		})
+	}
+}
 
 func TestClientSession(t *testing.T) {
 	t.Parallel()
