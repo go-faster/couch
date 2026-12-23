@@ -21,6 +21,7 @@ tests that require real multicast behind the `integration` build tag.
 ## Layout
 
 - `cmd/couch` — blob commands and the image job daemon, client, and agent.
+- `planner` — standalone blob placement, multicast paths, and capacity claims.
 - `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
 - `internal/jobs` — in-memory image job queue, HTTP API, and status history.
 - `internal/imageplan` — one platform image as a sequence of blob sessions.
@@ -48,8 +49,9 @@ tests that require real multicast behind the `integration` build tag.
   and verify the whole blob before publishing. Preserve any existing output.
 - **Lease containerd ingests.** Standalone blobs get a 24-hour lease. Image
   transfers lease content until registration links the manifest to its children.
-- **Bound the readiness wait.** Start casting when pending targets confirm the
-  probe or the deadline expires. Skip blobs already complete on every target.
+- **Bound the readiness wait.** Cast when all pending targets confirm a probe.
+  At the deadline, require at least one confirmation or use origin fallback.
+  Skip blobs already complete on every target.
 
 ## Direction
 
