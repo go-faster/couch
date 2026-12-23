@@ -60,7 +60,7 @@ func TestReadinessDeadline(t *testing.T) {
 				require.Equal(t, tt.wantDelay, (<-casting).Sub(start))
 				s.markReady(1)
 				for i, agent := range s.Status() {
-					require.Equal(t, tt.wantAtStart[i], agent.Ready)
+					require.Equal(t, tt.wantAtStart[i], agent.Prepared)
 				}
 				require.True(t, s.markResult(0, Complete))
 				require.True(t, s.markResult(1, Complete))
@@ -106,6 +106,40 @@ func TestCompletion(t *testing.T) {
 					return
 				}
 				require.ErrorIs(t, err, tt.is)
+			})
+		})
+	}
+}
+
+func TestCachedTargets(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		cast bool
+	}{
+		{name: "all cached"},
+		{name: "one cached and one ready", cast: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestSession(t)
+				require.True(t, s.markResult(0, Complete))
+				if tt.cast {
+					s.markReady(1)
+				} else {
+					require.True(t, s.markResult(1, Complete))
+				}
+				start := time.Now()
+				cast := false
+				err := s.Run(t.Context(), Deadlines{Ready: time.Minute, Completion: time.Minute}, func(context.Context) error {
+					cast = true
+					require.True(t, s.markResult(1, Complete))
+					return nil
+				})
+				require.NoError(t, err)
+				require.Equal(t, tt.cast, cast)
+				require.Zero(t, time.Since(start))
 			})
 		})
 	}

@@ -32,10 +32,14 @@ func (p Packet) AppendTo(dst []byte) []byte {
 	if p.Parity {
 		marker = parityMarker
 	}
-	dst = append(dst, marker)
-	dst = append(dst, p.TransferID[:]...)
-	dst = binary.BigEndian.AppendUint32(dst, p.Sequence)
+	dst = appendHeader(dst, marker, p.TransferID, p.Sequence)
 	return append(dst, p.Payload...)
+}
+
+func appendHeader(dst []byte, marker byte, id TransferID, sequence uint32) []byte {
+	dst = append(dst, marker)
+	dst = append(dst, id[:]...)
+	return binary.BigEndian.AppendUint32(dst, sequence)
 }
 
 // ParsePacket decodes one datagram. The payload aliases datagram.

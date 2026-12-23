@@ -3,8 +3,10 @@ package coordinator
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -25,9 +27,31 @@ const (
 
 // AgentStatus is a snapshot of a target's progress.
 type AgentStatus struct {
-	ID     string
-	Ready  bool
-	Result Result
+	ID            string `json:"id"`
+	Prepared      bool   `json:"prepared"`
+	ProbeReceived bool   `json:"probe_received"`
+	Result        Result `json:"result,omitempty"`
+}
+
+// Phase is the current stage of a transfer.
+type Phase string
+
+const (
+	Waiting    Phase = "waiting"
+	Preparing  Phase = "preparing"
+	Casting    Phase = "casting"
+	Collecting Phase = "collecting"
+	Finished   Phase = "finished"
+)
+
+// StatusReport is a snapshot of a transfer and its target agents.
+type StatusReport struct {
+	TransferID string         `json:"transfer_id"`
+	Group      netip.AddrPort `json:"group"`
+	Phase      Phase          `json:"phase"`
+	ProbesSent uint32         `json:"probes_sent"`
+	ProbeError string         `json:"probe_error,omitempty"`
+	Agents     []AgentStatus  `json:"agents"`
 }
 
 // Deadlines bounds the wait before and after the multicast pass.
@@ -39,17 +63,27 @@ type Deadlines struct {
 // Session coordinates one transfer to a fixed set of agents.
 type Session struct {
 	manifest   []byte
+	id         protocol.TransferID
 	transferID string
+	group      netip.AddrPort
 	agents     []AgentStatus
 	byID       map[string]int
 	running    atomic.Bool
+	challenge  [16]byte
 	casting    chan struct{}
+	firstJoin  chan struct{}
 	allReady   chan struct{}
+	allProbed  chan struct{}
 	allDone    chan struct{}
 
-	mu       sync.Mutex
-	ready    int
-	finished int
+	mu            sync.Mutex
+	phase         Phase
+	probeAttempts uint32
+	probesSent    uint32
+	probeError    string
+	prepared      int
+	probed        int
+	finished      int
 }
 
 // NewSession registers the targets and serializes the transfer manifest.
@@ -63,13 +97,19 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	}
 	s := &Session{
 		manifest:   data.Bytes(),
+		id:         manifest.TransferID,
 		transferID: fmt.Sprintf("%x", manifest.TransferID),
+		group:      manifest.Group,
 		agents:     make([]AgentStatus, 0, len(agents)),
 		byID:       make(map[string]int, len(agents)),
 		casting:    make(chan struct{}),
+		firstJoin:  make(chan struct{}),
 		allReady:   make(chan struct{}),
+		allProbed:  make(chan struct{}),
 		allDone:    make(chan struct{}),
+		phase:      Waiting,
 	}
+	_, _ = rand.Read(s.challenge[:])
 	for _, id := range agents {
 		if !agentName.MatchString(id) {
 			return nil, fmt.Errorf("invalid agent ID %q", id)
@@ -83,23 +123,63 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	return s, nil
 }
 
-// Run starts casting when all agents are ready or the readiness deadline expires.
+// Run starts casting when the agents are ready or already complete, or at the deadline.
 // It collects reports after casting, including when sending failed.
 func (s *Session) Run(ctx context.Context, wait Deadlines, cast func(context.Context) error) error {
+	return s.run(ctx, wait, nil, cast)
+}
+
+// RunWithProbes checks multicast reachability within the preparation deadline.
+// The probe and cast callbacks should send through the same multicast socket.
+func (s *Session) RunWithProbes(
+	ctx context.Context,
+	wait Deadlines,
+	probe func(context.Context, protocol.Probe) error,
+	cast func(context.Context) error,
+) error {
+	return s.run(ctx, wait, probe, cast)
+}
+
+func (s *Session) run(
+	ctx context.Context,
+	wait Deadlines,
+	probe func(context.Context, protocol.Probe) error,
+	cast func(context.Context) error,
+) error {
 	if wait.Ready < 0 || wait.Completion <= 0 {
 		return errors.New("readiness timeout must be nonnegative and completion timeout must be positive")
 	}
 	if !s.running.CompareAndSwap(false, true) {
 		return errors.New("transfer session already started")
 	}
-	_ = waitUntil(ctx, s.allReady, wait.Ready)
+	s.setPhase(Preparing)
+	defer s.setPhase(Finished)
+	if probe == nil {
+		_ = waitUntil(ctx, s.allReady, wait.Ready)
+	} else {
+		s.waitForProbes(ctx, wait.Ready, probe)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	close(s.casting)
+	allComplete := true
+	for _, agent := range s.agents {
+		if agent.Result != Complete {
+			allComplete = false
+			break
+		}
+	}
+	if !allComplete {
+		s.phase = Casting
+	}
 	s.mu.Unlock()
+	if allComplete {
+		return nil
+	}
 	castErr := cast(ctx)
+	s.setPhase(Collecting)
 
 	if err := waitUntil(ctx, s.allDone, wait.Completion); err != nil {
 		return errors.Join(castErr, fmt.Errorf("wait for completion: %w", err))
@@ -118,9 +198,27 @@ func (s *Session) Run(ctx context.Context, wait Deadlines, cast func(context.Con
 
 // Status returns target progress in registration order.
 func (s *Session) Status() []AgentStatus {
+	return s.StatusReport().Agents
+}
+
+// StatusReport returns a copy of the current status in registration order.
+func (s *Session) StatusReport() StatusReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]AgentStatus{}, s.agents...)
+	return StatusReport{
+		TransferID: s.transferID,
+		Group:      s.group,
+		Phase:      s.phase,
+		ProbesSent: s.probesSent,
+		ProbeError: s.probeError,
+		Agents:     append([]AgentStatus{}, s.agents...),
+	}
+}
+
+func (s *Session) setPhase(phase Phase) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.phase = phase
 }
 
 func (s *Session) markReady(index int) {
@@ -132,14 +230,16 @@ func (s *Session) markReady(index int) {
 	default:
 	}
 	agent := &s.agents[index]
-	if agent.Ready {
+	if agent.Prepared || agent.Result == Complete {
 		return
 	}
-	agent.Ready = true
-	s.ready++
-	if s.ready == len(s.agents) {
-		close(s.allReady)
+	agent.Prepared = true
+	select {
+	case <-s.firstJoin:
+	default:
+		close(s.firstJoin)
 	}
+	s.markPrepared()
 }
 
 func (s *Session) markResult(index int, result Result) bool {
@@ -150,11 +250,35 @@ func (s *Session) markResult(index int, result Result) bool {
 		return agent.Result == result
 	}
 	agent.Result = result
+	if result == Complete {
+		if !agent.Prepared {
+			s.markPrepared()
+		}
+		if !agent.ProbeReceived {
+			s.markProbed()
+		}
+	}
 	s.finished++
 	if s.finished == len(s.agents) {
 		close(s.allDone)
 	}
 	return true
+}
+
+// markProbed is called once per agent while holding mu.
+func (s *Session) markProbed() {
+	s.probed++
+	if s.probed == len(s.agents) {
+		close(s.allProbed)
+	}
+}
+
+// markPrepared is called once per agent while holding mu.
+func (s *Session) markPrepared() {
+	s.prepared++
+	if s.prepared == len(s.agents) {
+		close(s.allReady)
+	}
 }
 
 func waitUntil(ctx context.Context, ready <-chan struct{}, timeout time.Duration) error {

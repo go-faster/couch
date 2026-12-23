@@ -20,13 +20,13 @@ tests that require real multicast behind the `integration` build tag.
 
 ## Layout
 
-- `cmd/couch` — `prepare` writes a transfer manifest, `distributor` sends,
-  `agent` receives, `serve` provides HTTP repair, and `coordinator` runs a session.
+- `cmd/couch` — blob commands and the `image-send` / `image-receive` workflow.
 - `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
+- `internal/imageplan` — one platform image as a sequence of blob sessions.
 - `internal/protocol` — JSON manifest, binary datagrams, and FEC profile.
 - `internal/multicast` — IPv4 UDP sockets and group membership.
 - `internal/transfer` — send, staging, FEC, fallback interface, and publication.
-- `internal/containerdstore` — optional digest lookup and commit via containerd.
+- `internal/containerdstore` — blob storage and image registration via containerd.
 - `internal/repairhttp` — digest-based HTTP byte-range client and server.
 
 ## Protocol invariants
@@ -38,15 +38,17 @@ tests that require real multicast behind the `integration` build tag.
   within 1,200 bytes. Data uses marker 1 and a zero-based chunk sequence.
 - **FEC is opt-in.** `rs32-4` sends four parity shards per 32 data chunks.
   Parity uses marker 2 and its own sequence space. The final block is zero-padded.
+- **Probes use the cast socket.** Marker 3 carries the session challenge.
+  `Session.StatusReport` separates preparation, probe reception, and result.
 - **Repair only what is missing.** Reconstruct with FEC first. `transfer.Fallback`
   fetches exact byte ranges by digest. HTTP uses `206` with a matching
   `Content-Range`. A digest mismatch after multicast can trigger a full fetch.
 - **Publish only verified bytes.** Stage out-of-order chunks, ignore duplicates,
   and verify the whole blob before publishing. Preserve any existing output.
-- **Lease containerd ingests.** Retain newly committed blobs for 24 hours so an
-  image import can reference them. Use the same namespace for lookup and commit.
-- **Bound the readiness wait.** Start casting when all targets report ready or
-  the deadline expires. Late agents can use HTTP fallback.
+- **Lease containerd ingests.** Standalone blobs get a 24-hour lease. Image
+  transfers lease content until registration links the manifest to its children.
+- **Bound the readiness wait.** Start casting when pending targets confirm the
+  probe or the deadline expires. Skip blobs already complete on every target.
 
 ## Direction
 

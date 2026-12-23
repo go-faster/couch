@@ -13,6 +13,8 @@ test_fast:
 fuzz:
 	go test ./internal/protocol -run '^$$' -fuzz '^FuzzPacket$$' -fuzztime 1m
 	go test ./internal/protocol -run '^$$' -fuzz '^FuzzManifest$$' -fuzztime 1m
+	go test ./internal/protocol -run '^$$' -fuzz '^FuzzParseProbe$$' -fuzztime 1m
+	go test ./internal/imageplan -run '^$$' -fuzz '^FuzzRead$$' -fuzztime 1m
 .PHONY: fuzz
 
 golden:

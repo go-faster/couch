@@ -49,11 +49,22 @@ Run the agents in separate terminals, using a distinct output path on the same h
 
 After both agents finish, run `cmp blob.bin alice.bin && cmp blob.bin bob.bin`.
 
-Agents fetch the manifest and report readiness after joining the group. The coordinator starts casting when all targets report ready or the readiness timeout expires, even if zero agents have joined. Use `-ready-timeout 0s` to start immediately.
+Agents fetch the manifest and report preparation after joining the group. The
+coordinator sends a brief numbered probe burst from the same socket it uses
+for data. Agents echo a received probe's challenge over HTTP, confirming that
+the multicast path worked for this transfer.
+
+The coordinator starts casting when all pending targets confirm a probe or the
+readiness timeout expires, even with zero confirmations. Already completed
+targets count toward readiness. Use `-ready-timeout 0s` to start immediately.
 
 The coordinator serves HTTP repair for missing data, including for late agents. After casting, it waits up to `-completion-timeout` for results and prints each target's outcome. It exits with an error if sending fails or any target fails or stays pending.
 
 The coordinator defaults to `127.0.0.1:8080`. Use `-listen` to bind a reachable address for a LAN transfer and run this single-transfer service on a trusted network.
+
+While the coordinator is running, `GET /v1/status` returns the transfer phase,
+probe send count, and each target's preparation, probe reception, and result.
+The image coordinator returns one status report per blob at the same endpoint.
 
 ## Containerd
 
@@ -102,10 +113,10 @@ The JSON manifest gives the version, a hex-encoded 16-byte transfer ID, the mult
 
 | UDP payload offset | Field |
 | --- | --- |
-| 0 | Packet marker, 1 for a data chunk or 2 for a parity shard |
+| 0 | Packet marker, 1 for data, 2 for parity, or 3 for a multicast probe |
 | 1–16 | Transfer ID |
 | 17–20 | Zero-based sequence number within the packet type, unsigned 32-bit big endian |
-| 21 onward | Blob fragment up to 1,179 bytes, or a full 1,179-byte parity shard |
+| 21 onward | Blob fragment up to 1,179 bytes, full 1,179-byte parity shard, or 16-byte probe challenge |
 
 Each fragment starts at `sequence × 1179` in the blob. The size in the manifest determines the expected fragment count and final fragment length. An empty blob needs zero datagrams. The agent ignores malformed datagrams, other transfers, and duplicate sequences.
 
@@ -115,7 +126,22 @@ This version uses an out-of-band manifest, a single multicast pass, optional FEC
 
 ## Roadmap
 
-The next step is repair from agents that already have a verified blob. Integrations can resolve artifacts into blobs and consume verified output. A Kubernetes operator can submit transfer requests to the coordinator.
+The [one-shot image walkthrough](examples/containerd-image.md) exercises the
+verified transfer and registration path. The deployment MVP adds three pieces.
+
+1. A long-running distributor and coordinator that accepts image jobs, fetches
+   the selected platform from an OCI registry, and tracks results by node.
+2. A long-running agent on each node that accepts jobs and registers verified
+   images through the local containerd socket and configured namespace.
+3. A CLI command that submits a registry reference, platform, and target nodes,
+   then shows progress and the final result for each node.
+
+The acceptance test starts the services once and submits an image from a
+test registry. One cold receiver gets a complete image and one warm receiver
+reuses its cached content. A repeat job reuses the completed content on both
+nodes. Registry access is required on the distributor. HTTP provides origin
+fallback. Also test a receiver with multicast blocked and control and origin
+HTTP reachable. Peer repair is follow-up work.
 
 ## Tests
 

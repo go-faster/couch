@@ -41,7 +41,7 @@ func TestClientSession(t *testing.T) {
 		go func() { joined <- alice.Ready(t.Context(), m.TransferID) }()
 		synctest.Wait()
 		require.Empty(t, joined)
-		require.True(t, s.Status()[0].Ready)
+		require.True(t, s.Status()[0].Prepared)
 		done := make(chan error, 1)
 		go func() {
 			done <- s.Run(t.Context(), Deadlines{Ready: time.Second, Completion: time.Minute},

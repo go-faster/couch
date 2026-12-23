@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -41,10 +42,7 @@ func coordinate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	targets := strings.Split(*agents, ",")
-	for i, id := range targets {
-		targets[i] = strings.TrimSpace(id)
-	}
+	targets := splitAgents(*agents)
 	session, err := coordinator.NewSession(m, targets)
 	if err != nil {
 		return err
@@ -64,25 +62,29 @@ func coordinate(ctx context.Context, args []string) error {
 	_, _ = fmt.Fprintf(os.Stderr, "coordinator listening on %s for %x\n", listener.Addr(), m.TransferID)
 	wait := coordinator.Deadlines{Ready: *readyTimeout, Completion: *completionTimeout}
 	err = runHTTP(ctx, srv, listener, func(ctx context.Context) error {
-		return session.Run(ctx, wait, func(ctx context.Context) error {
-			ready := 0
-			for _, target := range session.Status() {
-				if target.Ready {
-					ready++
-				}
-			}
-			_, _ = fmt.Fprintf(os.Stderr, "starting multicast with %d of %d agents ready\n", ready, len(targets))
-			return sender.cast(ctx, m, f)
+		return sender.runSession(ctx, wait, sessionSend{
+			session:  session,
+			manifest: m,
+			openBlob: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(f), nil },
 		})
 	})
-	for _, status := range session.Status() {
+	for _, status := range session.StatusReport().Agents {
 		result := status.Result
 		if result == "" {
 			result = "pending"
 		}
-		_, _ = fmt.Fprintf(os.Stderr, "agent %s: %s\n", status.ID, result)
+		_, _ = fmt.Fprintf(os.Stderr, "agent %s: %s (prepared=%t, probe_received=%t)\n",
+			status.ID, result, status.Prepared, status.ProbeReceived)
 	}
 	return err
+}
+
+func splitAgents(ids string) []string {
+	targets := strings.Split(ids, ",")
+	for i, id := range targets {
+		targets[i] = strings.TrimSpace(id)
+	}
+	return targets
 }
 
 func runHTTP(ctx context.Context, srv *http.Server, listener net.Listener, run func(context.Context) error) error {

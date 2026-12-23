@@ -1,26 +1,61 @@
 package coordinator
 
-import "net/http"
+import (
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strconv"
+
+	"github.com/go-faster/couch/internal/protocol"
+)
 
 const (
 	agentsPath    = "/v1/agents/"
 	transfersPath = "transfers"
 	manifestPath  = "manifest"
 	readyPath     = "ready"
+	probePath     = "probe"
 )
 
 // Handler serves control requests and delegates blob requests to repair.
 func (s *Session) Handler(repair http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/status", s.status)
 	mux.HandleFunc("GET "+agentsPath+"{agent}/"+manifestPath, s.announce)
 	transfer := "PUT " + agentsPath + "{agent}/" + transfersPath + "/{transfer}/"
 	mux.HandleFunc(transfer+readyPath, s.prepare)
+	mux.HandleFunc(transfer+probePath+"/{sequence}/{challenge}", s.probeReport)
 	mux.HandleFunc(transfer+string(Complete), s.report(Complete))
 	mux.HandleFunc(transfer+string(Failed), s.report(Failed))
 	if repair != nil {
 		mux.Handle("/blobs/", repair)
 	}
 	return mux
+}
+
+func (s *Session) status(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(s.StatusReport())
+}
+
+func (s *Session) probeReport(w http.ResponseWriter, r *http.Request) {
+	index, ok := s.target(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	seq, seqErr := strconv.ParseUint(r.PathValue("sequence"), 10, 32)
+	challenge, err := hex.DecodeString(r.PathValue("challenge"))
+	if seqErr != nil || err != nil || len(challenge) != len(protocol.Probe{}.Challenge) {
+		http.Error(w, "invalid probe report", http.StatusBadRequest)
+		return
+	}
+	if !s.markProbe(index, uint32(seq), [16]byte(challenge)) {
+		http.Error(w, "probe report does not match an active challenge", http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Session) announce(w http.ResponseWriter, r *http.Request) {

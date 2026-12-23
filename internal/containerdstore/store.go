@@ -61,7 +61,19 @@ func (s *Store) Close() error {
 // Has checks the committed digest and size in the configured namespace.
 func (s *Store) Has(ctx context.Context, sum [sha256.Size]byte, size int64) (bool, error) {
 	dgst := digest.NewDigestFromBytes(digest.SHA256, sum[:])
-	info, err := s.content.Info(namespaces.WithNamespace(ctx, s.namespace), dgst)
+	return s.has(ctx, dgst, size)
+}
+
+func (s *Store) has(ctx context.Context, dgst digest.Digest, size int64) (bool, error) {
+	ctx = namespaces.WithNamespace(ctx, s.namespace)
+	if id, ok := leases.FromContext(ctx); ok {
+		// Pin before checking availability so GC cannot remove a hit afterwards.
+		resource := leases.Resource{Type: "content", ID: dgst.String()}
+		if err := s.leases.AddResource(ctx, leases.Lease{ID: id}, resource); err != nil {
+			return false, fmt.Errorf("lease containerd blob %s: %w", dgst, err)
+		}
+	}
+	info, err := s.content.Info(ctx, dgst)
 	if errdefs.IsNotFound(err) {
 		return false, nil
 	}
@@ -74,31 +86,65 @@ func (s *Store) Has(ctx context.Context, sum [sha256.Size]byte, size int64) (boo
 	return true, nil
 }
 
-// Put commits the expected blob under a 24-hour lease.
+// Put commits the expected blob under the active lease or a 24-hour lease.
 func (s *Store) Put(ctx context.Context, sum [sha256.Size]byte, size int64, src io.Reader) error {
 	ctx = namespaces.WithNamespace(ctx, s.namespace)
+	dgst := digest.NewDigestFromBytes(digest.SHA256, sum[:])
+	desc := ocispec.Descriptor{Digest: dgst, Size: size}
+	if id, ok := leases.FromContext(ctx); ok {
+		return s.writeBlob(ctx, desc, "couch-"+id+"-"+dgst.Encoded(), src)
+	}
 	lease, err := s.leases.Create(ctx, leases.WithRandomID(), leases.WithExpiration(24*time.Hour))
 	if err != nil {
 		return fmt.Errorf("create containerd lease: %w", err)
 	}
 	ctx = leases.WithLease(ctx, lease.ID)
-	ref := "couch-" + lease.ID
-	desc := ocispec.Descriptor{
-		Digest: digest.NewDigestFromBytes(digest.SHA256, sum[:]),
-		Size:   size,
-	}
-	if err := content.WriteBlob(ctx, s.content, ref, src, desc); err != nil {
-		return errors.Join(fmt.Errorf("write containerd blob %s: %w", desc.Digest, err), s.cleanup(ctx, lease, ref))
+	if err := s.writeBlob(ctx, desc, "couch-"+lease.ID, src); err != nil {
+		return errors.Join(err, s.release(ctx, lease))
 	}
 	return nil
 }
 
-func (s *Store) cleanup(ctx context.Context, lease leases.Lease, ref string) error {
+func (s *Store) writeBlob(ctx context.Context, desc ocispec.Descriptor, ref string, src io.Reader) error {
+	err := content.WriteBlob(ctx, s.content, ref, src, desc)
+	if err == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	abortErr := s.content.Abort(ctx, ref)
 	if errdefs.IsNotFound(abortErr) {
 		abortErr = nil
 	}
-	return errors.Join(abortErr, s.leases.Delete(ctx, lease))
+	return errors.Join(fmt.Errorf("write containerd blob %s: %w", desc.Digest, err), abortErr)
+}
+
+// Lease creates a lease for an entire image operation.
+func (s *Store) Lease(ctx context.Context) (context.Context, func() error, error) {
+	ctx = namespaces.WithNamespace(ctx, s.namespace)
+	lease, err := s.leases.Create(ctx, leases.WithRandomID(), leases.WithExpiration(24*time.Hour))
+	if err != nil {
+		return nil, nil, fmt.Errorf("create containerd image lease: %w", err)
+	}
+	return leases.WithLease(ctx, lease.ID), func() error { return s.release(ctx, lease) }, nil
+}
+
+func (s *Store) release(ctx context.Context, lease leases.Lease) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return s.leases.Delete(ctx, lease)
+}
+
+// OpenBlob reads a committed blob from the configured namespace.
+func (s *Store) OpenBlob(ctx context.Context, sum [sha256.Size]byte, size int64) (content.ReaderAt, error) {
+	dgst := digest.NewDigestFromBytes(digest.SHA256, sum[:])
+	ra, err := s.content.ReaderAt(namespaces.WithNamespace(ctx, s.namespace), ocispec.Descriptor{Digest: dgst, Size: size})
+	if err != nil {
+		return nil, fmt.Errorf("open containerd blob %s: %w", dgst, err)
+	}
+	if ra.Size() != size {
+		_ = ra.Close()
+		return nil, fmt.Errorf("containerd blob %s has size %d, want %d", dgst, ra.Size(), size)
+	}
+	return ra, nil
 }

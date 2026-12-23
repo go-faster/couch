@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/go-faster/couch/internal/protocol"
 )
@@ -53,9 +54,14 @@ func (c *Client) Manifest(ctx context.Context) (protocol.Manifest, error) {
 	return protocol.ReadManifest(resp.Body)
 }
 
-// Ready reports a joined socket and waits for casting to start.
+// Ready reports local preparation and waits for casting to start.
 func (c *Client) Ready(ctx context.Context, transferID protocol.TransferID) error {
 	return c.update(ctx, transferID, readyPath)
+}
+
+// ReportProbe confirms that the agent received a multicast probe.
+func (c *Client) ReportProbe(ctx context.Context, p protocol.Probe) error {
+	return c.update(ctx, p.TransferID, probePath, strconv.FormatUint(uint64(p.Sequence), 10), fmt.Sprintf("%x", p.Challenge))
 }
 
 // Report submits the agent's terminal outcome.
@@ -66,8 +72,9 @@ func (c *Client) Report(ctx context.Context, transferID protocol.TransferID, res
 	return c.update(ctx, transferID, string(result))
 }
 
-func (c *Client) update(ctx context.Context, transferID protocol.TransferID, event string) error {
-	endpoint := c.agent.JoinPath(transfersPath, fmt.Sprintf("%x", transferID), event)
+func (c *Client) update(ctx context.Context, transferID protocol.TransferID, event string, details ...string) error {
+	path := append([]string{transfersPath, fmt.Sprintf("%x", transferID), event}, details...)
+	endpoint := c.agent.JoinPath(path...)
 	resp, err := c.request(ctx, http.MethodPut, endpoint)
 	if err != nil {
 		return err

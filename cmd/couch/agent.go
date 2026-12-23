@@ -83,7 +83,10 @@ func receive(ctx context.Context, args []string) error {
 	if options.fallbackURL == "" {
 		options.fallbackURL = *controlURL
 	}
-	receiveErr := options.receive(transferCtx, m, control)
+	return reportTransfer(ctx, control, m, options.receive(transferCtx, m, control))
+}
+
+func reportTransfer(ctx context.Context, control *coordinator.Client, m protocol.Manifest, receiveErr error) error {
 	result := coordinator.Complete
 	if receiveErr != nil {
 		result = coordinator.Failed
@@ -97,14 +100,19 @@ func receive(ctx context.Context, args []string) error {
 }
 
 func (o agentOptions) receive(ctx context.Context, m protocol.Manifest, control *coordinator.Client) error {
-	var store transfer.ContentStore
-	if o.containerdSocket != "" {
-		client, err := containerdstore.Open(o.containerdSocket, o.containerdNamespace)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = client.Close() }()
-		store = client
+	if o.containerdSocket == "" {
+		return o.receiveBlob(ctx, m, control, nil)
+	}
+	store, err := containerdstore.Open(o.containerdSocket, o.containerdNamespace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	return o.receiveBlob(ctx, m, control, store)
+}
+
+func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, control *coordinator.Client, store transfer.ContentStore) error {
+	if store != nil {
 		present, err := store.Has(ctx, m.Digest, m.Size)
 		if err != nil {
 			return err
@@ -138,11 +146,11 @@ func (o agentOptions) receive(ctx context.Context, m protocol.Manifest, control 
 		case err == nil:
 			defer func() { _ = conn.Close() }()
 			src = conn
-			_, _ = fmt.Fprintf(os.Stderr, "ready on %s for %x\n", m.Group, m.TransferID)
 			if control != nil {
-				if err := control.Ready(ctx, m.TransferID); err != nil {
-					_, _ = fmt.Fprintf(os.Stderr, "report readiness: %v\n", err)
-				}
+				_, _ = fmt.Fprintf(os.Stderr, "joined %s for %x\n", m.Group, m.TransferID)
+				src = prepareMulticast(ctx, control, m.TransferID, conn)
+			} else {
+				_, _ = fmt.Fprintf(os.Stderr, "ready on %s for %x\n", m.Group, m.TransferID)
 			}
 		case receiver.Fallback != nil:
 			_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback after multicast join failed for %s: %v\n", m.Group, err)

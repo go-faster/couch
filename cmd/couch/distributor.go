@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 
@@ -90,15 +91,27 @@ func distribute(ctx context.Context, args []string) error {
 }
 
 func (o senderOptions) cast(ctx context.Context, m protocol.Manifest, src io.Reader) error {
-	ifi, err := interfaceByName(o.interfaceName)
+	conn, err := o.open()
 	if err != nil {
 		return err
 	}
+	defer func() { _ = conn.Close() }()
+	return o.send(ctx, conn, m, src)
+}
+
+func (o senderOptions) open() (*net.UDPConn, error) {
+	ifi, err := interfaceByName(o.interfaceName)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := multicast.OpenSender(ifi)
 	if err != nil {
-		return fmt.Errorf("open sender: %w", err)
+		return nil, fmt.Errorf("open sender: %w", err)
 	}
-	defer func() { _ = conn.Close() }()
+	return conn, nil
+}
+
+func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.Manifest, src io.Reader) error {
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
 	const burst = 16 * protocol.MaxDatagramSize
