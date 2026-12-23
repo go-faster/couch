@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
 )
 
@@ -61,7 +62,8 @@ func (s *Session) probeReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Session) announce(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.byID[r.PathValue("agent")]; !ok {
+	id := r.PathValue("agent")
+	if _, ok := s.byID[id]; !ok || !mtls.AgentAllowed(r.Context(), id) {
 		http.NotFound(w, r)
 		return
 	}
@@ -105,6 +107,7 @@ func (s *Session) report(result Result) http.HandlerFunc {
 }
 
 func (s *Session) target(r *http.Request) (int, bool) {
-	index, ok := s.byID[r.PathValue("agent")]
-	return index, ok && r.PathValue("transfer") == s.transferID
+	id := r.PathValue("agent")
+	index, ok := s.byID[id]
+	return index, ok && r.PathValue("transfer") == s.transferID && mtls.AgentAllowed(r.Context(), id)
 }

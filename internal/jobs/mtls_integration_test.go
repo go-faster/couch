@@ -1,0 +1,157 @@
+//go:build integration
+
+package jobs
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/mtls"
+)
+
+func TestAuthenticatedOffers(t *testing.T) {
+	t.Parallel()
+
+	ca, key := newCA(t)
+	started := make(chan struct{})
+	service := New(time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+		return &Delivery{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}),
+			Run: func() error {
+				close(started)
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			Reports: func() []coordinator.StatusReport { return nil },
+			Close:   func() error { return nil },
+		}, nil
+	})
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	server := httptest.NewUnstartedServer(mtls.Authenticate(service.Handler()))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+
+	leafClient := func(sans ...string) Client {
+		transport := server.Client().Transport.(*http.Transport).Clone()
+		transport.TLSClientConfig.Certificates = []tls.Certificate{newLeaf(t, ca, key, sans...)}
+		t.Cleanup(transport.CloseIdleConnections)
+		return Client{HTTP: &http.Client{Transport: transport}}
+	}
+	operator := leafClient("spiffe://couch/operator/admin")
+	alice := leafClient("spiffe://couch/agent/alice")
+	bob := leafClient("spiffe://couch/agent/bob")
+	ambiguous := leafClient("spiffe://couch/agent/alice", "spiffe://couch/operator/admin")
+
+	job := Request{Image: "test.local/example:latest", Platform: "linux/amd64", Agents: []string{"alice"}}
+	_, err := (Client{HTTP: server.Client()}).Submit(ctx, server.URL, job)
+	require.Error(t, err)
+	_, err = alice.Submit(ctx, server.URL, job)
+	require.ErrorContains(t, err, "403")
+	_, err = ambiguous.Submit(ctx, server.URL, job)
+	require.ErrorContains(t, err, "401")
+	address, err := operator.Submit(ctx, server.URL, job)
+	require.NoError(t, err)
+	<-started
+
+	offer, err := alice.Next(ctx, server.URL, "alice", "")
+	require.NoError(t, err)
+	require.NotEmpty(t, offer.Attempt)
+	require.NotZero(t, offer.ExpiresAt)
+	offeredURL, err := JobURL(server.URL, offer.ID)
+	require.NoError(t, err)
+	require.Equal(t, address, offeredURL)
+	noOffer, err := alice.Next(ctx, server.URL, "alice", offer.Attempt)
+	require.NoError(t, err)
+	require.Empty(t, noOffer)
+	noOffer, err = bob.Next(ctx, server.URL, "bob", "")
+	require.NoError(t, err)
+	require.Empty(t, noOffer)
+	_, err = bob.Next(ctx, server.URL, "alice", "")
+	require.ErrorIs(t, err, ErrUnauthorized)
+
+	endpoint, err := DeliveryURL(address)
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name   string
+		client Client
+		want   int
+	}{
+		{name: "target agent", client: alice, want: http.StatusNoContent},
+		{name: "other agent", client: bob, want: http.StatusForbidden},
+		{name: "operator", client: operator, want: http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/blobs/sha256:digest", http.NoBody)
+			require.NoError(t, err)
+			response, err := tt.client.HTTP.Do(request)
+			require.NoError(t, err)
+			defer func() { _ = response.Body.Close() }()
+			require.Equal(t, tt.want, response.StatusCode)
+		})
+	}
+}
+
+func newCA(t *testing.T) (*x509.Certificate, ed25519.PrivateKey) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	ca := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	data, err := x509.CreateCertificate(rand.Reader, ca, ca, pub, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(data)
+	require.NoError(t, err)
+	return cert, key
+}
+
+func newLeaf(t *testing.T, ca *x509.Certificate, key ed25519.PrivateKey, sans ...string) tls.Certificate {
+	t.Helper()
+	pub, leafKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<60))
+	require.NoError(t, err)
+	leaf := &x509.Certificate{
+		SerialNumber: serial,
+		NotBefore:    ca.NotBefore,
+		NotAfter:     ca.NotAfter,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	for _, san := range sans {
+		uri, err := url.Parse(san)
+		require.NoError(t, err)
+		leaf.URIs = append(leaf.URIs, uri)
+	}
+	data, err := x509.CreateCertificate(rand.Reader, leaf, ca, pub, key)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{data}, PrivateKey: leafKey}
+}

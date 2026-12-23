@@ -5,11 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"time"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/multicast"
 	"github.com/go-faster/couch/internal/protocol"
 	"github.com/go-faster/couch/internal/repairhttp"
@@ -27,6 +30,7 @@ type agentOptions struct {
 	fallbackURL         string
 	multicastIdle       time.Duration
 	noMulticast         bool
+	httpClient          *http.Client
 }
 
 func receive(ctx context.Context, args []string) error {
@@ -34,9 +38,12 @@ func receive(ctx context.Context, args []string) error {
 	manifestPath := flags.String("manifest", "", "path to the transfer manifest")
 	controlURL := flags.String("coordinator", "", "HTTP coordinator base URL")
 	jobURL := flags.String("job", "", "image job URL printed by couch submit")
+	follow := flags.Bool("follow", false, "receive jobs continuously from an mTLS daemon")
 	id := flags.String("id", "", "target agent ID registered with the coordinator")
 	timeout := flags.Duration("timeout", 2*time.Minute, "time allowed for setup, transfer, and verification")
 	var options agentOptions
+	var tlsFiles mtls.Files
+	tlsFlags(flags, &tlsFiles)
 	flags.StringVar(&options.output, "output", "", "destination file (must not exist)")
 	flags.StringVar(&options.containerdSocket, "containerd-socket", "", "commit the verified blob via this containerd socket")
 	flags.StringVar(&options.containerdNamespace, "containerd-namespace", "default", "containerd content namespace")
@@ -53,6 +60,22 @@ func receive(ctx context.Context, args []string) error {
 	}
 	if *timeout <= 0 || options.multicastIdle <= 0 {
 		return errors.New("timeout and multicast-idle must be positive")
+	}
+	client, err := tlsFiles.Client()
+	if err != nil {
+		return err
+	}
+	options.httpClient = client
+	if *follow {
+		addr, err := url.Parse(*controlURL)
+		if err != nil || addr.Scheme != "https" || addr.Host == "" ||
+			!tlsFiles.Enabled() || *id == "" || *manifestPath != "" || *jobURL != "" || options.output != "" {
+			return errors.New("agent -follow requires an HTTPS -coordinator, -id, and TLS files")
+		}
+		if options.containerdSocket == "" {
+			options.containerdSocket = defaultContainerdSocket
+		}
+		return options.followJobs(ctx, addr.String(), *id, *timeout)
 	}
 	if *jobURL != "" {
 		hasBlobInput := *manifestPath != "" || *controlURL != ""
@@ -85,7 +108,7 @@ func receive(ctx context.Context, args []string) error {
 		}
 		return options.receive(transferCtx, m, nil)
 	}
-	control, err := coordinator.NewClient(*controlURL, *id, nil)
+	control, err := coordinator.NewClient(*controlURL, *id, options.httpClient)
 	if err != nil {
 		return err
 	}
@@ -141,7 +164,7 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 
 	receiver := transfer.Receiver{MulticastIdle: o.multicastIdle, StagingDir: o.stagingDir}
 	if o.fallbackURL != "" {
-		client, err := repairhttp.NewClient(o.fallbackURL, nil)
+		client, err := repairhttp.NewClient(o.fallbackURL, o.httpClient)
 		if err != nil {
 			return err
 		}

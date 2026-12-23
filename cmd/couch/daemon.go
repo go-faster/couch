@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
 )
 
@@ -24,6 +26,8 @@ func daemon(ctx context.Context, args []string) error {
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
 	var source imageSource
+	var tlsFiles mtls.Files
+	tlsFlags(flags, &tlsFiles)
 	var registry registryOptions
 	registry.flags(flags)
 	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per blob (0 selects fallback)")
@@ -63,11 +67,23 @@ func daemon(ctx context.Context, args []string) error {
 	source.store = store
 
 	service := jobs.New(*jobTimeout, source.prepare)
+	var tlsConfig *tls.Config
+	handler := service.Handler()
+	if tlsFiles.Enabled() {
+		tlsConfig, err = tlsFiles.Server()
+		if err != nil {
+			return err
+		}
+		handler = mtls.Authenticate(handler)
+	}
 	var lc net.ListenConfig
 	listener, err := lc.Listen(ctx, "tcp", *listen)
 	if err != nil {
 		return fmt.Errorf("listen for jobs: %w", err)
 	}
+	if tlsConfig != nil {
+		listener = tls.NewListener(listener, tlsConfig)
+	}
 	_, _ = fmt.Fprintf(os.Stderr, "coordinator daemon listening on %s\n", listener.Addr())
-	return runHTTP(ctx, newHTTPServer(service.Handler()), listener, service.Run)
+	return runHTTP(ctx, newHTTPServer(handler), listener, service.Run)
 }
