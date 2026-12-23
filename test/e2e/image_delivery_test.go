@@ -108,12 +108,14 @@ func countDelivery(status jobs.Status) deliveryBytes {
 }
 
 type measurement struct {
-	Scenario      string  `json:"scenario"`
-	Trial         int     `json:"trial,omitempty"`
-	Receivers     int     `json:"receivers"`
-	RateMiB       int     `json:"rate_mib_per_second,omitempty"`
-	Seconds       float64 `json:"seconds"`
-	RegistryBytes uint64  `json:"registry_bytes"`
+	Scenario      string               `json:"scenario"`
+	Trial         int                  `json:"trial,omitempty"`
+	Receivers     int                  `json:"receivers"`
+	RateMiB       int                  `json:"rate_mib_per_second,omitempty"`
+	Seconds       float64              `json:"seconds"`
+	RegistryBytes uint64               `json:"registry_bytes"`
+	JobID         string               `json:"job_id,omitempty"`
+	Attempts      []jobs.AttemptReport `json:"attempts,omitempty"`
 	deliveryBytes
 }
 
@@ -128,7 +130,23 @@ func measure(t *testing.T, lab *lab, sample measurement, expectRegistry bool, ru
 	require.GreaterOrEqual(t, after, before)
 	sample.RegistryBytes = after - before
 	sample.deliveryBytes = countDelivery(status)
+	sample.JobID = status.ID
+	sample.Attempts = status.Attempts
 	require.Equal(t, expectRegistry, sample.RegistryBytes > 0, "%+v", sample)
+	if status.ID != "" {
+		require.NotEmpty(t, sample.Attempts)
+		var originBytes uint64
+		for _, attempt := range sample.Attempts {
+			originBytes += attempt.OriginBytes
+		}
+		require.Equal(t, sample.RegistryBytes, originBytes, "registry log and Couch origin accounting diverged")
+		last := sample.Attempts[len(sample.Attempts)-1]
+		require.Equal(t, jobs.Complete, last.Phase)
+		require.Positive(t, last.Preparation)
+		require.Positive(t, last.Timing.Readiness)
+		require.Equal(t, sample.MulticastBytes, last.DataBytes+last.ParityBytes)
+		require.Equal(t, sample.FallbackBytes, last.FallbackBytes)
+	}
 	data, err := json.Marshal(sample)
 	require.NoError(t, err)
 	t.Log(string(data))

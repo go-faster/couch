@@ -52,7 +52,9 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	name := req.Image
 	var blobs []ocispec.Descriptor
 	if req.Registry {
-		name, blobs, err = s.store.FetchImage(ctx, s.registry, req.Image, platform)
+		name, blobs, err = s.store.FetchImage(ctx, s.registry, req.Image, platform, func(size uint64) {
+			jobs.RecordOriginBytes(ctx, size)
+		})
 	} else {
 		blobs, err = s.store.ResolveImage(ctx, name, platform)
 	}

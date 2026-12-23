@@ -33,21 +33,26 @@ func TestRegistryImage(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	server, manifest, config, layer, downloads := testRepository(t)
+	server, manifest, config, layer, requests := testRepository(t)
 	host := server.Listener.Addr().String()
 	registry := containerdstore.Registry{Hosts: []string{host}, HTTPHost: host}
 	platform := ocispec.Platform{OS: "linux", Architecture: "amd64"}
 	ctx, release, err := store.Lease(t.Context())
 	require.NoError(t, err)
 	defer func() { _ = release() }()
-	name, blobs, err := store.FetchImage(ctx, registry, host+"/sample:latest", platform)
+	var read uint64
+	count := func(n uint64) { read += n }
+	name, blobs, err := store.FetchImage(ctx, registry, host+"/sample:latest", platform, count)
 	require.NoError(t, err)
 	require.Equal(t, host+"/sample@"+manifest.Digest.String(), name)
 	require.Len(t, blobs, 3)
 	require.Equal(t, &platform, blobs[2].Platform)
 	blobs[2].Platform = nil
 	require.Equal(t, []ocispec.Descriptor{config, layer, manifest}, blobs)
-	require.EqualValues(t, 1, downloads.Load())
+	require.EqualValues(t, 1, requests.layerGets.Load())
+	coldBytes := requests.bytes.Load()
+	require.Positive(t, coldBytes)
+	require.Equal(t, coldBytes, read)
 
 	require.NoError(t, release())
 	ctx, release, err = store.Lease(t.Context())
@@ -56,12 +61,13 @@ func TestRegistryImage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, blobs, resolved)
 
-	_, repeated, err := store.FetchImage(ctx, registry, name, platform)
+	_, repeated, err := store.FetchImage(ctx, registry, name, platform, count)
 	require.NoError(t, err)
 	require.Equal(t, blobs, repeated)
-	require.EqualValues(t, 1, downloads.Load())
+	require.EqualValues(t, 1, requests.layerGets.Load())
+	require.Equal(t, coldBytes, read)
 
-	_, _, err = store.FetchImage(ctx, containerdstore.Registry{}, host+"/sample:latest", platform)
+	_, _, err = store.FetchImage(ctx, containerdstore.Registry{}, host+"/sample:latest", platform, count)
 	require.ErrorContains(t, err, "is not configured")
 }
 
@@ -120,7 +126,12 @@ type fixtureBlob struct {
 	data []byte
 }
 
-func testRepository(t *testing.T) (server *httptest.Server, manifest, config, layer ocispec.Descriptor, gets *atomic.Int64) {
+type registryRequests struct {
+	layerGets atomic.Int64
+	bytes     atomic.Uint64
+}
+
+func testRepository(t *testing.T) (server *httptest.Server, manifest, config, layer ocispec.Descriptor, requests *registryRequests) {
 	t.Helper()
 	content := make(map[string]fixtureBlob)
 	add := func(mediaType string, data []byte) ocispec.Descriptor {
@@ -150,7 +161,7 @@ func testRepository(t *testing.T) (server *httptest.Server, manifest, config, la
 		Versioned: version, MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{arm64, amd64},
 	}))
 	content["latest"] = content[index.Digest.String()]
-	var downloads atomic.Int64
+	requests = &registryRequests{}
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := path.Base(r.URL.Path)
 		object, ok := content[key]
@@ -163,12 +174,13 @@ func testRepository(t *testing.T) (server *httptest.Server, manifest, config, la
 		w.Header().Set("Docker-Content-Digest", object.desc.Digest.String())
 		if r.Method == http.MethodGet {
 			if key == layer.Digest.String() {
-				downloads.Add(1)
+				requests.layerGets.Add(1)
 			}
+			requests.bytes.Add(uint64(len(object.data)))
 			_, _ = io.Copy(w, bytes.NewReader(object.data))
 		}
 	}))
 	t.Cleanup(server.Close)
 	amd64.Platform = nil
-	return server, amd64, config, layer, &downloads
+	return server, amd64, config, layer, requests
 }

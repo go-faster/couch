@@ -83,6 +83,15 @@ func VerifiedAgent(ctx context.Context, agentID string) bool {
 	return verified && matchesAgent(id, []string{agentID})
 }
 
+// AgentID returns the verified receiver identity, if present.
+func AgentID(ctx context.Context) string {
+	id, _ := ctx.Value(identityKey{}).(identity)
+	if id.role == agent {
+		return id.id
+	}
+	return ""
+}
+
 func matchesAgent(id identity, targets []string) bool {
 	if id.role != agent {
 		return false

@@ -168,13 +168,20 @@ func (s *scenario) verifyDelivery(mode deliveryMode, fromRegistry bool) jobs.Sta
 	status := s.complete(s.submit(fromRegistry))
 	for _, transfer := range status.Transfers {
 		require.Len(s.t, transfer.Agents, len(s.lab.receivers), "%+v", transfer)
+		var attributed uint64
 		for i, r := range s.lab.receivers {
 			agent := transfer.Agents[i]
 			require.Equal(s.t, r.id, agent.ID)
 			require.Equal(s.t, coordinator.Complete, agent.Result, "%+v", transfer)
 			wantProbe := mode == multicast || (mode == mixed && i != len(s.lab.receivers)-1)
 			require.Equal(s.t, wantProbe, agent.ProbeReceived, "%+v", transfer)
+			attributed += agent.FallbackBytes
+			if mode == httpOnly || (mode == mixed && !wantProbe) {
+				require.Positive(s.t, agent.FallbackBytes, "%+v", transfer)
+			}
 		}
+		require.Equal(s.t, transfer.FallbackBytes, attributed)
+		require.Equal(s.t, transfer.MulticastBytes, transfer.DataBytes+transfer.ParityBytes)
 		require.Equal(s.t, mode == httpOnly, transfer.FallbackOnly, "%+v", transfer)
 		if mode == warm {
 			require.Zero(s.t, transfer.ProbesSent)
@@ -183,6 +190,7 @@ func (s *scenario) verifyDelivery(mode deliveryMode, fromRegistry bool) jobs.Sta
 	bytes := countDelivery(status)
 	if mode == multicast || mode == mixed {
 		require.Positive(s.t, bytes.MulticastBytes)
+		require.Positive(s.t, status.Attempts[0].ParityBytes)
 	} else {
 		require.Zero(s.t, bytes.MulticastBytes)
 	}
@@ -220,9 +228,15 @@ func (s *scenario) restart() jobs.Status {
 	job := s.submit(true)
 	waitFor(s.t, 15*time.Second, "multicast cast to interrupt", func(ctx context.Context) (bool, error) {
 		status, err := s.status(ctx, job)
-		return slices.ContainsFunc(status.Transfers, func(r coordinator.StatusReport) bool {
-			return r.Phase == coordinator.Casting
-		}), err
+		return len(status.Transfers) > 1 && status.Transfers[0].Phase == coordinator.Finished &&
+			slices.ContainsFunc(status.Transfers[1:], func(r coordinator.StatusReport) bool {
+				return r.Phase == coordinator.Casting
+			}), err
+	})
+	waitFor(s.t, 5*time.Second, "durable multicast counters", func(context.Context) (bool, error) {
+		return slices.ContainsFunc(s.journalRecord(job).Status.Attempts, func(attempt jobs.AttemptReport) bool {
+			return attempt.DataBytes > 0
+		}), nil
 	})
 	previous := s.journalRecord(job).Attempt
 	require.NotNil(s.t, previous)
@@ -239,7 +253,15 @@ func (s *scenario) restart() jobs.Status {
 			return blob.TransferID == transfer.TransferID
 		}), "retry reused transfer ID %s", transfer.TransferID)
 	}
-	require.Equal(s.t, 2, s.journalRecord(job).Runs)
+	finished := s.journalRecord(job)
+	require.Equal(s.t, 2, finished.Runs)
+	require.Equal(s.t, status.Attempts, finished.Status.Attempts)
+	require.Len(s.t, status.Attempts, 2)
+	require.Equal(s.t, previous.ID, status.Attempts[0].ID)
+	require.Equal(s.t, jobs.Interrupted, status.Attempts[0].Phase)
+	require.Positive(s.t, status.Attempts[0].OriginBytes)
+	require.Positive(s.t, status.Attempts[0].DataBytes)
+	require.Zero(s.t, status.Attempts[1].OriginBytes)
 	s.runImage()
 	return status
 }

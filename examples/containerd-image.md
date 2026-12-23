@@ -79,3 +79,23 @@ Use the operator certificate with `couch submit` and `couch status` and pass
 the same three TLS flags. The agent polls for its active assignment and uses
 the same client identity for control and HTTP fallback. Bulk UDP remains
 plaintext.
+
+## Read delivery accounting
+
+`couch status -job <url>` includes per-blob `transfers` and per-attempt
+`attempts`. A registry-backed attempt counts bytes read from successful
+registry GET bodies, including OCI metadata and layers. Registry
+authentication responses and HEAD requests are outside that count.
+
+Multicast data and parity counters include Couch headers and add up to
+`multicast_bytes`. HTTP fallback counters measure successful full and range
+response bodies. With mTLS, each receiver report also shows its share of
+fallback bytes.
+
+Durations use nanoseconds. Source preparation includes fetching or resolving
+the image and preparing its blob sessions. Readiness covers the probe
+window. Multicast covers the send phase, and completion covers the interval
+from dispatch or the end of casting to receiver results. Fallback time
+measures intervals when successful HTTP fallback requests are active.
+Concurrent HTTP requests count once per blob, and fallback can overlap the
+other phases.

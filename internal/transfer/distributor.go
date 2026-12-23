@@ -13,6 +13,11 @@ import (
 // Send streams the blob in sequence and checks that it matches manifest.
 // The write function must consume each datagram before returning.
 func Send(ctx context.Context, manifest protocol.Manifest, src io.Reader, write func([]byte) error) error {
+	return SendWithAccounting(ctx, manifest, src, write, nil)
+}
+
+// SendWithAccounting is [Send] with an optional callback for successfully written datagrams.
+func SendWithAccounting(ctx context.Context, manifest protocol.Manifest, src io.Reader, write func([]byte) error, count func(size uint64, parity bool)) error {
 	hash := sha256.New()
 	var datagram [protocol.MaxDatagramSize]byte
 	var payload [protocol.ChunkSize]byte
@@ -20,7 +25,14 @@ func Send(ctx context.Context, manifest protocol.Manifest, src io.Reader, write 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return write(p.AppendTo(datagram[:0]))
+		encoded := p.AppendTo(datagram[:0])
+		if err := write(encoded); err != nil {
+			return err
+		}
+		if count != nil {
+			count(uint64(len(encoded)), p.Parity)
+		}
+		return nil
 	}
 	var parity *paritySender
 	if manifest.FECBlockCount() > 0 {

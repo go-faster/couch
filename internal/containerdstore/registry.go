@@ -27,8 +27,8 @@ type Registry struct {
 }
 
 // FetchImage imports a selected platform under the caller's lease. It returns
-// a canonical runtime reference to the selected manifest.
-func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, platform ocispec.Platform) (string, []ocispec.Descriptor, error) {
+// a canonical runtime reference. The optional callback counts origin body bytes read.
+func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, platform ocispec.Platform, count func(uint64)) (string, []ocispec.Descriptor, error) {
 	ctx = namespaces.WithNamespace(ctx, s.namespace)
 	lease, ok := leases.FromContext(ctx)
 	if !ok {
@@ -45,11 +45,12 @@ func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, 
 	name = reference.TagNameOnly(named).String()
 	transport := docker.DefaultHTTPTransport(nil)
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost}}
+	authClient := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost}}
+	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost, count: count}}
 	hosts := docker.ConfigureDefaultRegistries(
 		docker.WithClient(client),
 		docker.WithAuthorizer(docker.NewDockerAuthorizer(
-			docker.WithAuthClient(client),
+			docker.WithAuthClient(authClient),
 			docker.WithAuthCreds(registry.credentials),
 		)),
 		docker.WithPlainHTTP(func(host string) (bool, error) {
@@ -107,13 +108,32 @@ func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, 
 type registryTransport struct {
 	base     http.RoundTripper
 	httpHost string
+	count    func(uint64)
 }
 
 func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" && (req.URL.Scheme != "http" || req.URL.Host != t.httpHost) {
 		return nil, errors.New("registry requests require HTTPS")
 	}
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	if t.count != nil && req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		resp.Body = &countedRegistryBody{ReadCloser: resp.Body, count: t.count}
+	}
+	return resp, nil
+}
+
+type countedRegistryBody struct {
+	io.ReadCloser
+	count func(uint64)
+}
+
+func (b *countedRegistryBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.count(uint64(n))
+	return n, err
 }
 
 func (r Registry) credentials(host string) (user, password string, err error) {
