@@ -39,10 +39,12 @@ func run(ctx context.Context, args []string) error {
 		return serve(ctx, args[1:])
 	case "agent":
 		return receive(ctx, args[1:])
-	case "image-send":
-		return sendImage(ctx, args[1:])
-	case "image-receive":
-		return receiveImage(ctx, args[1:])
+	case "daemon":
+		return daemon(ctx, args[1:])
+	case "submit":
+		return submit(ctx, args[1:])
+	case "status":
+		return jobStatus(ctx, args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -53,7 +55,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <prepare|distributor|coordinator|serve|agent|image-send|image-receive> [flags]")
+	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|agent|prepare|distributor|coordinator|serve> [flags]")
 }
 
 func interfaceByName(name string) (*net.Interface, error) {

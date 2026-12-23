@@ -6,93 +6,63 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
-	"strings"
-	"time"
 
 	"github.com/containerd/platforms"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
+	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/protocol"
 	"github.com/go-faster/couch/internal/repairhttp"
 )
 
-func sendImage(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("couch image-send", flag.ContinueOnError)
-	name := flags.String("image", "", "image name in the source containerd namespace")
-	platformName := flags.String("platform", "", "image platform (for example linux/amd64)")
-	agents := flags.String("agents", "", "comma-separated target agent IDs")
-	socket := flags.String("containerd-socket", "/run/containerd/containerd.sock", "source containerd socket")
-	namespace := flags.String("containerd-namespace", "default", "source containerd namespace")
-	groupName := flags.String("group", "239.255.42.99:5000", "IPv4 multicast address and port")
-	listen := flags.String("listen", "127.0.0.1:8080", "HTTP control and fallback listen address")
-	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
-	var wait coordinator.Deadlines
-	flags.DurationVar(&wait.Ready, "ready-timeout", 5*time.Second, "maximum wait before casting each blob")
-	flags.DurationVar(&wait.Completion, "completion-timeout", 2*time.Minute, "time after casting each blob to collect results")
-	var sender senderOptions
-	sender.flags(flags)
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if *name == "" || !strings.Contains(*platformName, "/") || *agents == "" || flags.NArg() != 0 {
-		return errors.New("image-send requires -image, -platform (os/arch), and -agents")
-	}
-	if sender.rateMiB <= 0 || wait.Ready < 0 || wait.Completion <= 0 {
-		return errors.New("rate and completion-timeout must be positive and ready-timeout must be nonnegative")
-	}
-	platform, err := platforms.Parse(*platformName)
-	if err != nil {
-		return fmt.Errorf("parse image platform: %w", err)
-	}
-	group, err := netip.ParseAddrPort(*groupName)
-	if err != nil {
-		return fmt.Errorf("parse multicast address: %w", err)
-	}
-	store, err := containerdstore.Open(*socket, *namespace)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = store.Close() }()
-	ctx, release, err := store.Lease(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = release() }()
+type imageSource struct {
+	store   *containerdstore.Store
+	group   netip.AddrPort
+	profile string
+	wait    coordinator.Deadlines
+	sender  senderOptions
+}
 
-	blobs, err := store.ResolveImage(ctx, *name, platform)
+func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Delivery, retErr error) {
+	platform, err := platforms.Parse(req.Platform)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("parse image platform: %w", err)
 	}
-	var profile string
-	if *fec {
-		profile = protocol.ReedSolomon
-	}
-	plan, err := imageplan.New(*name, group, profile, blobs)
+	ctx, release, err := s.store.Lease(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	delivery, err := newImageDelivery(plan, splitAgents(*agents), store)
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, release())
+		}
+	}()
+
+	blobs, err := s.store.ResolveImage(ctx, req.Image, platform)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var lc net.ListenConfig
-	listener, err := lc.Listen(ctx, "tcp", *listen)
+	plan, err := imageplan.New(req.Image, s.group, s.profile, blobs)
 	if err != nil {
-		return fmt.Errorf("listen for image coordinator: %w", err)
+		return nil, err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "image coordinator listening on %s for %s (%s)\n", listener.Addr(), plan.Name, plan.Target().Digest)
-	return runHTTP(ctx, newHTTPServer(delivery.handler), listener, func(ctx context.Context) error {
-		return delivery.run(ctx, wait, sender)
-	})
+	delivery, err := newImageDelivery(plan, req.Agents, s.store)
+	if err != nil {
+		return nil, err
+	}
+	return &jobs.Delivery{
+		Handler: delivery.handler,
+		Run:     func() error { return delivery.run(ctx, s.wait, s.sender) },
+		Reports: delivery.reports,
+		Close:   release,
+	}, nil
 }
 
 type imageDelivery struct {
@@ -136,25 +106,30 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		})
 		sessions = append(sessions, imageSession{control: session, start: start})
 	}
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
-		reports := make([]coordinator.StatusReport, 0, len(sessions))
-		for _, session := range sessions {
-			reports = append(reports, session.control.StatusReport())
-		}
-		report := struct {
-			Image     string                     `json:"image"`
-			Transfers []coordinator.StatusReport `json:"transfers"`
-		}{Image: plan.Name, Transfers: reports}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(report)
-	})
-	return &imageDelivery{
+	delivery := &imageDelivery{
 		plan:    plan,
 		store:   store,
 		handler: mux,
 		blobs:   sessions,
-	}, nil
+	}
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		report := struct {
+			Image     string                     `json:"image"`
+			Transfers []coordinator.StatusReport `json:"transfers"`
+		}{Image: plan.Name, Transfers: delivery.reports()}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(report)
+	})
+	return delivery, nil
+}
+
+func (d *imageDelivery) reports() []coordinator.StatusReport {
+	reports := make([]coordinator.StatusReport, 0, len(d.blobs))
+	for _, session := range d.blobs {
+		reports = append(reports, session.control.StatusReport())
+	}
+	return reports
 }
 
 func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest) http.Handler {

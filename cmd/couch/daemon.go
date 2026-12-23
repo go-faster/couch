@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"time"
+
+	"github.com/go-faster/couch/internal/containerdstore"
+	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/protocol"
+)
+
+func daemon(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("couch daemon", flag.ContinueOnError)
+	listen := flags.String("listen", "127.0.0.1:8080", "job, control, and repair listen address")
+	socket := flags.String("containerd-socket", defaultContainerdSocket, "source containerd socket")
+	namespace := flags.String("containerd-namespace", "default", "source containerd namespace")
+	groupName := flags.String("group", "239.255.42.99:5000", "IPv4 multicast address and port")
+	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
+	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
+	var source imageSource
+	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait before casting each blob")
+	flags.DurationVar(&source.wait.Completion, "completion-timeout", 2*time.Minute, "time after casting each blob to collect results")
+	source.sender.flags(flags)
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("daemon takes no positional arguments")
+	}
+	validRate := source.sender.rateMiB > 0
+	validTimeouts := source.wait.Ready >= 0 && source.wait.Completion > 0 && *jobTimeout > 0
+	if !validRate || !validTimeouts {
+		return errors.New("rate and timeouts must be positive, except ready-timeout may be zero")
+	}
+	group, err := netip.ParseAddrPort(*groupName)
+	if err != nil {
+		return fmt.Errorf("parse multicast address: %w", err)
+	}
+	if !group.Addr().Is4() || !group.Addr().IsMulticast() || group.Port() == 0 {
+		return fmt.Errorf("expected an IPv4 multicast address with a port, got %v", group)
+	}
+	source.group = group
+	if *fec {
+		source.profile = protocol.ReedSolomon
+	}
+	store, err := containerdstore.Open(*socket, *namespace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	source.store = store
+
+	service := jobs.New(*jobTimeout, source.prepare)
+	var lc net.ListenConfig
+	listener, err := lc.Listen(ctx, "tcp", *listen)
+	if err != nil {
+		return fmt.Errorf("listen for jobs: %w", err)
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "coordinator daemon listening on %s\n", listener.Addr())
+	return runHTTP(ctx, newHTTPServer(service.Handler()), listener, service.Run)
+}

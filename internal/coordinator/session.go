@@ -88,8 +88,9 @@ type Session struct {
 
 // NewSession registers the targets and serializes the transfer manifest.
 func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
-	if len(agents) == 0 {
-		return nil, errors.New("expected at least one target agent")
+	byID, err := agentIndexes(agents)
+	if err != nil {
+		return nil, err
 	}
 	var data bytes.Buffer
 	if err := manifest.Write(&data); err != nil {
@@ -101,7 +102,7 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 		transferID: fmt.Sprintf("%x", manifest.TransferID),
 		group:      manifest.Group,
 		agents:     make([]AgentStatus, 0, len(agents)),
-		byID:       make(map[string]int, len(agents)),
+		byID:       byID,
 		casting:    make(chan struct{}),
 		firstJoin:  make(chan struct{}),
 		allReady:   make(chan struct{}),
@@ -111,16 +112,32 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	}
 	_, _ = rand.Read(s.challenge[:])
 	for _, id := range agents {
-		if !agentName.MatchString(id) {
-			return nil, fmt.Errorf("invalid agent ID %q", id)
-		}
-		if _, ok := s.byID[id]; ok {
-			return nil, fmt.Errorf("duplicate agent ID %q", id)
-		}
-		s.byID[id] = len(s.agents)
 		s.agents = append(s.agents, AgentStatus{ID: id})
 	}
 	return s, nil
+}
+
+// ValidateAgents checks that agent IDs are valid and unique.
+func ValidateAgents(agents []string) error {
+	_, err := agentIndexes(agents)
+	return err
+}
+
+func agentIndexes(agents []string) (map[string]int, error) {
+	if len(agents) == 0 {
+		return nil, errors.New("expected at least one target agent")
+	}
+	byID := make(map[string]int, len(agents))
+	for i, id := range agents {
+		if !agentName.MatchString(id) {
+			return nil, fmt.Errorf("invalid agent ID %q", id)
+		}
+		if _, ok := byID[id]; ok {
+			return nil, fmt.Errorf("duplicate agent ID %q", id)
+		}
+		byID[id] = i
+	}
+	return byID, nil
 }
 
 // Run starts casting when the agents are ready or already complete, or at the deadline.

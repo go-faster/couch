@@ -16,6 +16,8 @@ import (
 	"github.com/go-faster/couch/internal/transfer"
 )
 
+const defaultContainerdSocket = "/run/containerd/containerd.sock"
+
 type agentOptions struct {
 	output              string
 	containerdSocket    string
@@ -31,6 +33,7 @@ func receive(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("couch agent", flag.ContinueOnError)
 	manifestPath := flags.String("manifest", "", "path to the transfer manifest")
 	controlURL := flags.String("coordinator", "", "HTTP coordinator base URL")
+	jobURL := flags.String("job", "", "image job URL printed by couch submit")
 	id := flags.String("id", "", "target agent ID registered with the coordinator")
 	timeout := flags.Duration("timeout", 2*time.Minute, "time allowed for setup, transfer, and verification")
 	var options agentOptions
@@ -45,7 +48,23 @@ func receive(ctx context.Context, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if (options.output == "") == (options.containerdSocket == "") || flags.NArg() != 0 {
+	if flags.NArg() != 0 {
+		return errors.New("agent takes no positional arguments")
+	}
+	if *timeout <= 0 || options.multicastIdle <= 0 {
+		return errors.New("timeout and multicast-idle must be positive")
+	}
+	if *jobURL != "" {
+		hasBlobInput := *manifestPath != "" || *controlURL != ""
+		if *id == "" || hasBlobInput || options.output != "" {
+			return errors.New("image jobs require -id and use containerd as the destination")
+		}
+		if options.containerdSocket == "" {
+			options.containerdSocket = defaultContainerdSocket
+		}
+		return options.receiveJob(ctx, *jobURL, *id, *timeout)
+	}
+	if (options.output == "") == (options.containerdSocket == "") {
 		return errors.New("agent requires either -output or -containerd-socket")
 	}
 	if options.stagingDir != "" && options.containerdSocket == "" {
@@ -56,12 +75,6 @@ func receive(ctx context.Context, args []string) error {
 	}
 	if (*controlURL == "") != (*id == "") {
 		return errors.New("agent requires -coordinator and -id together")
-	}
-	if *timeout <= 0 {
-		return errors.New("timeout must be positive")
-	}
-	if options.multicastIdle <= 0 {
-		return errors.New("multicast-idle must be positive")
 	}
 	transferCtx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()

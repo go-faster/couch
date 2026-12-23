@@ -1,0 +1,52 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/go-faster/couch/internal/jobs"
+)
+
+func submit(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("couch submit", flag.ContinueOnError)
+	address := flags.String("coordinator", "http://127.0.0.1:8080", "coordinator daemon base URL")
+	image := flags.String("image", "", "image name in the daemon's source containerd namespace")
+	platform := flags.String("platform", "", "image platform (for example linux/amd64)")
+	agents := flags.String("agents", "", "comma-separated target agent IDs")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *image == "" || *platform == "" || *agents == "" {
+		return errors.New("submit requires -image, -platform, and -agents")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	job, err := jobs.Submit(ctx, *address, jobs.Request{
+		Image:    *image,
+		Platform: *platform,
+		Agents:   splitAgents(*agents),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stdout, job)
+	return err
+}
+
+func jobStatus(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("couch status", flag.ContinueOnError)
+	job := flags.String("job", "", "job URL printed by couch submit")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *job == "" {
+		return errors.New("status requires -job")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return jobs.WriteStatus(ctx, *job, os.Stdout)
+}

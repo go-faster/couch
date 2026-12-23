@@ -64,7 +64,13 @@ The coordinator defaults to `127.0.0.1:8080`. Use `-listen` to bind a reachable 
 
 While the coordinator is running, `GET /v1/status` returns the transfer phase,
 probe send count, and each target's preparation, probe reception, and result.
-The image coordinator returns one status report per blob at the same endpoint.
+
+## Image jobs
+
+`couch daemon` accepts image distribution jobs for images in its source
+containerd namespace. Run it once, use `couch submit` to queue a job, and give
+the returned URL to each target agent. Inspect the result with `couch status`.
+See the [containerd image walkthrough](examples/containerd-image.md).
 
 ## Containerd
 
@@ -126,15 +132,9 @@ This version uses an out-of-band manifest, a single multicast pass, optional FEC
 
 ## Roadmap
 
-The [one-shot image walkthrough](examples/containerd-image.md) exercises the
-verified transfer and registration path. The deployment MVP adds three pieces.
-
-1. A long-running distributor and coordinator that accepts image jobs, fetches
-   the selected platform from an OCI registry, and tracks results by node.
-2. A long-running agent on each node that accepts jobs and registers verified
-   images through the local containerd socket and configured namespace.
-3. A CLI command that submits a registry reference, platform, and target nodes,
-   then shows progress and the final result for each node.
+The deployment MVP builds on the image job daemon. Next, add registry fetching
+on the distributor and let a long-running agent accept jobs for its node
+through the local containerd socket and configured namespace.
 
 The acceptance test starts the services once and submits an image from a
 test registry. One cold receiver gets a complete image and one warm receiver

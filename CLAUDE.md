@@ -20,8 +20,9 @@ tests that require real multicast behind the `integration` build tag.
 
 ## Layout
 
-- `cmd/couch` — blob commands and the `image-send` / `image-receive` workflow.
+- `cmd/couch` — blob commands and the image job daemon, client, and agent.
 - `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
+- `internal/jobs` — in-memory image job queue, HTTP API, and status history.
 - `internal/imageplan` — one platform image as a sequence of blob sessions.
 - `internal/protocol` — JSON manifest, binary datagrams, and FEC profile.
 - `internal/multicast` — IPv4 UDP sockets and group membership.

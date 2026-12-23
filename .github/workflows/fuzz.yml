@@ -26,3 +26,4 @@ jobs:
       - run: go test ./internal/protocol -run '^$' -fuzz '^FuzzManifest$' -fuzztime 2m
       - run: go test ./internal/protocol -run '^$' -fuzz '^FuzzParseProbe$' -fuzztime 2m
       - run: go test ./internal/imageplan -run '^$' -fuzz '^FuzzRead$' -fuzztime 2m
+      - run: go test ./internal/jobs -run '^$' -fuzz '^FuzzReadRequest$' -fuzztime 2m

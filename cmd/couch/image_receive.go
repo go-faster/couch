@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"net/url"
 	"os"
@@ -12,36 +10,21 @@ import (
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
+	"github.com/go-faster/couch/internal/jobs"
 )
 
-func receiveImage(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("couch image-receive", flag.ContinueOnError)
-	address := flags.String("coordinator", "", "HTTP image coordinator base URL")
-	id := flags.String("id", "", "target agent ID registered with the coordinator")
-	timeout := flags.Duration("timeout", 2*time.Minute, "time allowed per image blob")
-	var options agentOptions
-	flags.StringVar(&options.containerdSocket, "containerd-socket", "/run/containerd/containerd.sock", "destination containerd socket")
-	flags.StringVar(&options.containerdNamespace, "containerd-namespace", "default", "destination containerd namespace")
-	flags.StringVar(&options.stagingDir, "staging-dir", "", "temporary directory for transfers (default: system temp)")
-	flags.StringVar(&options.interfaceName, "interface", "", "incoming multicast interface (default: system route)")
-	flags.DurationVar(&options.multicastIdle, "multicast-idle", 5*time.Second, "time without a new chunk before fallback")
-	flags.BoolVar(&options.noMulticast, "no-multicast", false, "use HTTP origin fallback immediately")
-	if err := flags.Parse(args); err != nil {
+func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout time.Duration) error {
+	address, err := jobs.DeliveryURL(jobURL)
+	if err != nil {
 		return err
 	}
-	if *address == "" || *id == "" || flags.NArg() != 0 {
-		return errors.New("image-receive requires -coordinator and -id")
-	}
-	if *timeout <= 0 || options.multicastIdle <= 0 {
-		return errors.New("timeout and multicast-idle must be positive")
-	}
-	store, err := containerdstore.Open(options.containerdSocket, options.containerdNamespace)
+	store, err := containerdstore.Open(o.containerdSocket, o.containerdNamespace)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	setupCtx, stop := context.WithTimeout(ctx, *timeout)
-	plan, err := imageplan.Fetch(setupCtx, *address)
+	setupCtx, stop := context.WithTimeout(ctx, timeout)
+	plan, err := imageplan.Fetch(setupCtx, address)
 	stop()
 	if err != nil {
 		return fmt.Errorf("get image plan: %w", err)
@@ -53,7 +36,7 @@ func receiveImage(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = release() }()
 
-	receive := imageReceiver{options: options, address: *address, id: *id, timeout: *timeout}
+	receive := imageReceiver{options: o, address: address, id: id, timeout: timeout}
 	for i := range plan.Transfers {
 		if err := receive.blob(leaseCtx, plan, i, store); err != nil {
 			return err
@@ -91,7 +74,9 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 	transferCtx, stop := context.WithTimeout(ctx, r.timeout)
 	defer stop()
 
-	r.options.fallbackURL = endpoint
+	if r.options.fallbackURL == "" {
+		r.options.fallbackURL = endpoint
+	}
 	receiveErr := r.options.receiveBlob(transferCtx, m, control, store)
 	if receiveErr == nil && i == len(plan.Transfers)-1 {
 		receiveErr = store.RegisterImage(transferCtx, plan.Name, plan.Target())
