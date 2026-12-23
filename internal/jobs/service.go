@@ -31,19 +31,21 @@ const (
 
 // Status describes a job and its blob sessions.
 type Status struct {
-	ID        string                     `json:"id"`
-	Phase     Phase                      `json:"phase"`
-	Request   Request                    `json:"request"`
-	Transfers []coordinator.StatusReport `json:"transfers,omitempty"`
-	Error     string                     `json:"error,omitempty"`
+	ID            string                     `json:"id"`
+	Phase         Phase                      `json:"phase"`
+	Request       Request                    `json:"request"`
+	ResolvedImage string                     `json:"resolved_image,omitempty"`
+	Transfers     []coordinator.StatusReport `json:"transfers,omitempty"`
+	Error         string                     `json:"error,omitempty"`
 }
 
 // Delivery owns a prepared image transfer and its resources.
 type Delivery struct {
-	Handler http.Handler
-	Run     func() error
-	Reports func() []coordinator.StatusReport
-	Close   func() error
+	ResolvedImage string
+	Handler       http.Handler
+	Run           func() error
+	Reports       func() []coordinator.StatusReport
+	Close         func() error
 }
 
 type job struct {
@@ -128,6 +130,7 @@ func (s *Service) execute(ctx context.Context, entry *job) {
 	}
 	s.mu.Lock()
 	entry.status.Phase = Running
+	entry.status.ResolvedImage = delivery.ResolvedImage
 	entry.ctx = ctx
 	entry.delivery = delivery
 	close(entry.prepared)

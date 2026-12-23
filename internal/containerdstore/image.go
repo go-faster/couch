@@ -24,18 +24,33 @@ func (s *Store) ResolveImage(ctx context.Context, name string, platform ocispec.
 	if err != nil {
 		return nil, fmt.Errorf("resolve source image %q: %w", name, err)
 	}
+	return s.selectImage(ctx, root, platform, s.requireBlob)
+}
+
+func (s *Store) selectImage(
+	ctx context.Context,
+	root ocispec.Descriptor,
+	platform ocispec.Platform,
+	load func(context.Context, ocispec.Descriptor) error,
+) ([]ocispec.Descriptor, error) {
 	match := platforms.OnlyStrict(platform)
 	indexChildren := images.FilterPlatforms(images.ChildrenHandler(s.content), match)
 	var selected []ocispec.Descriptor
-	err = images.Walk(ctx, images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	err := images.Walk(ctx, images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		if selected != nil {
 			return nil, nil
 		}
 		switch {
 		case images.IsIndexType(desc.MediaType):
+			if err := load(ctx, desc); err != nil {
+				return nil, err
+			}
 			return indexChildren.Handle(ctx, desc)
 		case images.IsManifestType(desc.MediaType):
-			candidate, err := s.imageBlobs(ctx, desc, match)
+			if err := load(ctx, desc); err != nil {
+				return nil, err
+			}
+			candidate, err := s.imageBlobs(ctx, desc, match, load)
 			if err != nil {
 				return nil, err
 			}
@@ -44,26 +59,29 @@ func (s *Store) ResolveImage(ctx context.Context, name string, platform ocispec.
 		return nil, nil
 	}), root)
 	if err != nil {
-		return nil, fmt.Errorf("read source image %q: %w", name, err)
+		return nil, fmt.Errorf("read source image %s: %w", root.Digest, err)
 	}
 	if selected == nil {
-		return nil, fmt.Errorf("source image %q has no manifest for %s", name, platforms.Format(platform))
+		return nil, fmt.Errorf("source image %s has no manifest for %s", root.Digest, platforms.Format(platform))
 	}
 	for _, desc := range selected {
-		if err := s.requireBlob(ctx, desc); err != nil {
+		if err := load(ctx, desc); err != nil {
 			return nil, err
 		}
 	}
 	return selected, nil
 }
 
-func (s *Store) imageBlobs(ctx context.Context, target ocispec.Descriptor, match platforms.Matcher) ([]ocispec.Descriptor, error) {
+func (s *Store) imageBlobs(ctx context.Context, target ocispec.Descriptor, match platforms.Matcher, load func(context.Context, ocispec.Descriptor) error) ([]ocispec.Descriptor, error) {
 	children, err := images.Children(ctx, s.content, target)
 	if err != nil {
 		return nil, err
 	}
 	if len(children) == 0 || !images.IsKnownConfig(children[0].MediaType) {
 		return nil, nil
+	}
+	if err := load(ctx, children[0]); err != nil {
+		return nil, err
 	}
 	platform, err := images.ConfigPlatform(ctx, s.content, children[0])
 	if err != nil {

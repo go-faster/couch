@@ -19,6 +19,7 @@ type Request struct {
 	Image    string   `json:"image"`
 	Platform string   `json:"platform"`
 	Agents   []string `json:"agents"`
+	Registry bool     `json:"registry,omitempty"`
 }
 
 func readRequest(r io.Reader) (Request, error) {
