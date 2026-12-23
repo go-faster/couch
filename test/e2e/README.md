@@ -1,0 +1,52 @@
+# Couch image delivery acceptance test
+
+Run on a disposable Linux Docker host with Go, kind, and kubectl.
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestImageDeliveryLab$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+The runner creates a private Docker bridge, a local OCI registry, and a
+three-node kind cluster. It builds Couch, publishes a runnable image, and
+starts a distributor and two persistent mTLS agents. Each cold scenario
+gets independent containerd stores. Cleanup removes the cluster, bridge,
+registry, and temporary image tag.
+
+The test starts the same image digest on both receivers in each scenario.
+
+| Scenario | What it verifies |
+| --- | --- |
+| Direct registry | Concurrent pulls into two cold receivers |
+| HTTP-only | Registry ingestion and delivery through authenticated HTTP |
+| Multicast | Both receivers confirm the probe and receive the image |
+| Warm repeat | Both receivers complete from cache without probes or registry downloads |
+| Mixed | One receiver joins multicast and the other completes while its multicast traffic is blocked |
+| Restart | A killed daemon recovers the pinned job through Kubernetes with one new attempt and fresh transfer IDs |
+
+Each scenario prints elapsed seconds, successful registry GET response bytes,
+bulk UDP payload bytes, and HTTP fallback body bytes. The UDP count includes
+Couch headers and parity. Elapsed time includes container startup. After a
+restart, the distributor counters cover the recovered attempt.
+
+These measurements characterize a software bridge on one host. The
+[physical multicast benchmark](https://github.com/go-faster/couch/issues/9)
+tracks cross-host measurements.
+
+## Compare prefetched HTTP and multicast
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestPrefetchedDelivery$' -v -count=1 -timeout=15m ./test/e2e
+```
+
+The comparison uses ten receivers with fresh containerd stores. It fetches
+the same image digest into each sender before timing starts. Each job uses
+one aggregate 24 MiB/s sender cap across bulk UDP payloads and HTTP fallback
+bodies through `couch daemon -rate 24 -limit-fallback`. The test requires
+zero registry bytes during the timed window. Both modes use
+mTLS and the same job journal. The test runs three pairs and changes their
+order. It measures submission through container startup.
+
+`COUCH_E2E_NODE_IMAGE` changes the kind node image and
+`COUCH_E2E_FIXTURE_IMAGE` supplies an Alpine-compatible base image.
+`COUCH_E2E_TMPDIR` puts Go build files and temporary lab data on a selected
+filesystem.

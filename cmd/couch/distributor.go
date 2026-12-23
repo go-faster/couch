@@ -96,7 +96,8 @@ func (o senderOptions) cast(ctx context.Context, m protocol.Manifest, src io.Rea
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	return o.send(ctx, conn, m, src)
+	_, err = o.send(ctx, conn, m, src, o.newLimiter())
+	return err
 }
 
 func (o senderOptions) open() (*net.UDPConn, error) {
@@ -111,27 +112,32 @@ func (o senderOptions) open() (*net.UDPConn, error) {
 	return conn, nil
 }
 
-func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.Manifest, src io.Reader) error {
+func (o senderOptions) newLimiter() *rate.Limiter {
+	const burst = 16 * protocol.MaxDatagramSize
+	return rate.NewLimiter(rate.Limit(o.rateMiB)*(1<<20), burst)
+}
+
+func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.Manifest, src io.Reader, limiter *rate.Limiter) (uint64, error) {
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
-	const burst = 16 * protocol.MaxDatagramSize
-	limiter := rate.NewLimiter(rate.Limit(o.rateMiB)*(1<<20), burst)
+	var sent uint64
 	if err := transfer.Send(ctx, m, src, func(datagram []byte) error {
 		if err := limiter.WaitN(ctx, len(datagram)); err != nil {
 			return err
 		}
-		_, err := conn.WriteToUDPAddrPort(datagram, m.Group)
+		n, err := conn.WriteToUDPAddrPort(datagram, m.Group)
+		sent += uint64(n)
 		return err
 	}); err != nil {
-		return err
+		return sent, err
 	}
 	if m.FEC != "" {
 		_, _ = fmt.Fprintf(os.Stderr, "sent %d chunks and %d parity packets to %s\n",
 			m.ChunkCount(), m.FECBlockCount()*protocol.FECParityShards, m.Group)
-		return nil
+		return sent, nil
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "sent %d chunks to %s\n", m.ChunkCount(), m.Group)
-	return nil
+	return sent, nil
 }
 
 func openManifestSource(path string, m protocol.Manifest) (*os.File, error) {

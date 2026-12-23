@@ -1,0 +1,245 @@
+//go:build integration
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/jobs"
+)
+
+type scenario struct {
+	t      *testing.T
+	lab    *lab
+	dir    string
+	socket string
+}
+
+func newScenario(t *testing.T, lab *lab, name string) *scenario {
+	dir := nodeDir + "/" + name
+	return &scenario{t: t, lab: lab, dir: dir, socket: dir + "/containerd.sock"}
+}
+
+func (s *scenario) startContainerd(includeSender bool) {
+	s.t.Helper()
+	var nodes []string
+	for _, r := range s.lab.receivers {
+		nodes = append(nodes, r.node)
+	}
+	if includeSender {
+		nodes = append(nodes, s.lab.sender)
+	}
+	for _, node := range nodes {
+		mustNode(s.t, node, "mkdir", "-p", s.dir)
+		startNodeProcess(s.t, s.lab.dir, node, s.dir, "containerd", "containerd",
+			"--config", nodeDir+"/containerd.toml", "--address", s.socket, "--root", s.dir+"/root", "--state", s.dir+"/state")
+	}
+	for _, node := range nodes {
+		waitFor(s.t, 30*time.Second, "containerd on "+node, func(ctx context.Context) (bool, error) {
+			_, err := s.ctr(ctx, node, "version")
+			return err == nil, err
+		})
+	}
+}
+
+func (s *scenario) ctr(ctx context.Context, node string, args ...string) (string, error) {
+	options := []string{"ctr", "--address", s.socket, "--namespace", "couch", "--timeout", "30s"}
+	return nodeCommand(ctx, node, append(options, args...)...)
+}
+
+func (s *scenario) pull(ctx context.Context, node string) error {
+	_, err := s.ctr(ctx, node, "images", "pull", "--local", "--plain-http",
+		"--snapshotter", "native", "--platform", s.lab.platform, s.lab.image)
+	return err
+}
+
+func (s *scenario) startAgents() {
+	s.t.Helper()
+	for _, r := range s.lab.receivers {
+		args := []string{couchBinary, "agent", "-follow", "-coordinator", s.lab.address, "-id", r.id,
+			"-interface", "eth0", "-containerd-socket", s.socket, "-containerd-namespace", "couch",
+			"-staging-dir", s.dir, "-multicast-idle", "2s"}
+		startNodeProcess(s.t, s.lab.dir, r.node, s.dir, "agent", append(args, tlsFlags(r.id)...)...)
+	}
+}
+
+func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback bool) *nodeProcess {
+	s.t.Helper()
+	args := []string{couchBinary, "daemon", "-listen", "0.0.0.0:8443", "-interface", "eth0", "-fec",
+		"-containerd-socket", s.socket, "-containerd-namespace", "couch", "-ready-timeout", ready,
+		"-rate", rate, "-job-timeout", deadline, "-kube-journal", journalName, "-kube-namespace", "default",
+		"-kubeconfig", "/etc/kubernetes/admin.conf", "-registry-hosts", s.lab.origin, "-registry-http-host", s.lab.origin}
+	if capFallback {
+		args = append(args, "-limit-fallback")
+	}
+	p := startNodeProcess(s.t, s.lab.dir, s.lab.sender, s.dir, name, append(args, tlsFlags("daemon")...)...)
+	waitFor(s.t, 30*time.Second, "Couch mTLS control endpoint", func(ctx context.Context) (bool, error) {
+		_, err := s.status(ctx, s.lab.address+"/v1/jobs/e2e-readiness")
+		if err != nil && strings.Contains(err.Error(), "HTTP 404") {
+			return true, nil
+		}
+		return false, err
+	})
+	return p
+}
+
+func (s *scenario) submit(fromRegistry bool) string {
+	s.t.Helper()
+	ids := make([]string, 0, len(s.lab.receivers))
+	for _, r := range s.lab.receivers {
+		ids = append(ids, r.id)
+	}
+	args := []string{couchBinary, "submit", "-coordinator", s.lab.address, "-image", s.lab.image,
+		"-platform", s.lab.platform, "-agents", strings.Join(ids, ",")}
+	if fromRegistry {
+		args = append(args, "-registry")
+	}
+	return mustNode(s.t, s.lab.sender, append(args, tlsFlags("operator")...)...)
+}
+
+func (s *scenario) status(ctx context.Context, job string) (jobs.Status, error) {
+	args := []string{couchBinary, "status", "-job", job}
+	text, err := nodeCommand(ctx, s.lab.sender, append(args, tlsFlags("operator")...)...)
+	if err != nil {
+		return jobs.Status{}, err
+	}
+	var status jobs.Status
+	err = json.Unmarshal([]byte(text), &status)
+	return status, err
+}
+
+func (s *scenario) complete(job string) jobs.Status {
+	s.t.Helper()
+	var status jobs.Status
+	waitFor(s.t, 75*time.Second, "image job completion", func(ctx context.Context) (bool, error) {
+		var err error
+		status, err = s.status(ctx, job)
+		return status.Phase == jobs.Complete || status.Phase == jobs.Failed, err
+	})
+	require.Equal(s.t, jobs.Complete, status.Phase, "%+v", status)
+	require.Equal(s.t, s.lab.image, status.ResolvedImage)
+	require.NotEmpty(s.t, status.Transfers)
+	return status
+}
+
+func (s *scenario) runImage() {
+	s.t.Helper()
+	require.NoError(s.t, s.onReceivers(func(ctx context.Context, node string) error {
+		out, err := s.ctr(ctx, node, "run", "--rm", "--snapshotter", "native", s.lab.image, "couch-e2e")
+		if err != nil {
+			return err
+		}
+		if out != "couch-e2e-ok" {
+			return fmt.Errorf("%s: unexpected container output %q", node, out)
+		}
+		return nil
+	}))
+}
+
+func (s *scenario) onReceivers(run func(context.Context, string) error) error {
+	group, ctx := errgroup.WithContext(s.t.Context())
+	for _, r := range s.lab.receivers {
+		group.Go(func() error { return run(ctx, r.node) })
+	}
+	return group.Wait()
+}
+
+type deliveryMode string
+
+const (
+	httpOnly  deliveryMode = "http"
+	multicast deliveryMode = "multicast"
+	mixed     deliveryMode = "mixed"
+	warm      deliveryMode = "warm"
+)
+
+func (s *scenario) verifyDelivery(mode deliveryMode, fromRegistry bool) jobs.Status {
+	s.t.Helper()
+	status := s.complete(s.submit(fromRegistry))
+	for _, transfer := range status.Transfers {
+		require.Len(s.t, transfer.Agents, len(s.lab.receivers), "%+v", transfer)
+		for i, r := range s.lab.receivers {
+			agent := transfer.Agents[i]
+			require.Equal(s.t, r.id, agent.ID)
+			require.Equal(s.t, coordinator.Complete, agent.Result, "%+v", transfer)
+			wantProbe := mode == multicast || (mode == mixed && i != len(s.lab.receivers)-1)
+			require.Equal(s.t, wantProbe, agent.ProbeReceived, "%+v", transfer)
+		}
+		require.Equal(s.t, mode == httpOnly, transfer.FallbackOnly, "%+v", transfer)
+		if mode == warm {
+			require.Zero(s.t, transfer.ProbesSent)
+		}
+	}
+	bytes := countDelivery(status)
+	if mode == multicast || mode == mixed {
+		require.Positive(s.t, bytes.MulticastBytes)
+	} else {
+		require.Zero(s.t, bytes.MulticastBytes)
+	}
+	if mode == httpOnly || mode == mixed {
+		require.Positive(s.t, bytes.FallbackBytes)
+	}
+	if mode == warm {
+		require.Zero(s.t, bytes.FallbackBytes)
+	}
+	s.runImage()
+	return status
+}
+
+func (s *scenario) blockMulticast() {
+	s.t.Helper()
+	node := s.lab.receivers[len(s.lab.receivers)-1].node
+	rule := []string{"INPUT", "-p", "udp", "-d", group, "--dport", port, "-j", "DROP"}
+	mustNode(s.t, node, append([]string{"iptables", "-w", "-I"}, rule...)...)
+	cleanupCommand(s.t, append([]string{"docker", "exec", node, "iptables", "-w", "-D"}, rule...)...)
+}
+
+func (s *scenario) journalRecord(job string) jobs.Record {
+	s.t.Helper()
+	checkpoint, err := s.lab.journal.Load(s.t.Context())
+	require.NoError(s.t, err)
+	id := job[strings.LastIndexByte(job, '/')+1:]
+	i := slices.IndexFunc(checkpoint.Jobs, func(r jobs.Record) bool { return r.Status.ID == id })
+	require.GreaterOrEqual(s.t, i, 0, "job %s is missing from the journal", id)
+	return checkpoint.Jobs[i]
+}
+
+func (s *scenario) restart() jobs.Status {
+	s.t.Helper()
+	daemon := s.startDaemon("daemon", "4s", "1", "16s", false)
+	job := s.submit(true)
+	waitFor(s.t, 15*time.Second, "multicast cast to interrupt", func(ctx context.Context) (bool, error) {
+		status, err := s.status(ctx, job)
+		return slices.ContainsFunc(status.Transfers, func(r coordinator.StatusReport) bool {
+			return r.Phase == coordinator.Casting
+		}), err
+	})
+	previous := s.journalRecord(job).Attempt
+	require.NotNil(s.t, previous)
+	require.NoError(s.t, daemon.stop("KILL"))
+	s.startDaemon("recovered", "4s", "64", "45s", false)
+	require.True(s.t, time.Now().Before(previous.ExpiresAt), "daemon restarted after the original reservation expired")
+	recovered, err := s.status(s.t.Context(), job)
+	require.NoError(s.t, err)
+	require.Equal(s.t, jobs.Running, recovered.Phase)
+	require.Empty(s.t, recovered.Transfers, "job dispatched before the original reservation expired")
+	status := s.complete(job)
+	for _, transfer := range status.Transfers {
+		require.False(s.t, slices.ContainsFunc(previous.Blobs, func(blob jobs.Blob) bool {
+			return blob.TransferID == transfer.TransferID
+		}), "retry reused transfer ID %s", transfer.TransferID)
+	}
+	require.Equal(s.t, 2, s.journalRecord(job).Runs)
+	s.runImage()
+	return status
+}

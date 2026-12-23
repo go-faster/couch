@@ -14,6 +14,7 @@ import (
 
 	"github.com/containerd/platforms"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"golang.org/x/time/rate"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
@@ -24,12 +25,13 @@ import (
 )
 
 type imageSource struct {
-	store    *containerdstore.Store
-	registry containerdstore.Registry
-	group    netip.AddrPort
-	profile  string
-	wait     coordinator.Deadlines
-	sender   senderOptions
+	store         *containerdstore.Store
+	registry      containerdstore.Registry
+	group         netip.AddrPort
+	profile       string
+	wait          coordinator.Deadlines
+	sender        senderOptions
+	limitFallback bool
 }
 
 func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Delivery, retErr error) {
@@ -61,7 +63,11 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	if err != nil {
 		return nil, err
 	}
-	delivery, err := newImageDelivery(plan, req.Agents, s.store)
+	var limiter *rate.Limiter
+	if s.limitFallback {
+		limiter = s.sender.newLimiter()
+	}
+	delivery, err := newImageDelivery(plan, req.Agents, s.store, limiter)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +96,7 @@ type imageDelivery struct {
 	store   *containerdstore.Store
 	handler http.Handler
 	blobs   []imageSession
+	limiter *rate.Limiter
 }
 
 type imageSession struct {
@@ -97,7 +104,7 @@ type imageSession struct {
 	start   chan struct{}
 }
 
-func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store) (*imageDelivery, error) {
+func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter) (*imageDelivery, error) {
 	var data bytes.Buffer
 	if err := plan.Write(&data); err != nil {
 		return nil, err
@@ -116,7 +123,7 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		}
 		path := imageplan.TransferPath(m.TransferID)
 		start := make(chan struct{})
-		handler := http.StripPrefix(path, session.Handler(imageBlobHandler(store, m)))
+		handler := http.StripPrefix(path, session.Handler(imageBlobHandler(store, m, limiter)))
 		mux.HandleFunc(path+"/", func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-start:
@@ -131,6 +138,7 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		store:   store,
 		handler: mux,
 		blobs:   sessions,
+		limiter: limiter,
 	}
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
 		report := struct {
@@ -152,7 +160,7 @@ func (d *imageDelivery) reports() []coordinator.StatusReport {
 	return reports
 }
 
-func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest) http.Handler {
+func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest, limiter *rate.Limiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		blob, err := store.OpenBlob(r.Context(), m.Digest, m.Size)
 		if err != nil {
@@ -160,6 +168,9 @@ func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest) http.Ha
 			return
 		}
 		defer func() { _ = blob.Close() }()
+		if limiter != nil {
+			w = &pacedResponse{ResponseWriter: w, ctx: r.Context(), limiter: limiter}
+		}
 		repairhttp.Handler(m, blob).ServeHTTP(w, r)
 	})
 }
@@ -173,6 +184,7 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 		err := sender.runSession(ctx, wait, sessionSend{
 			session:  session.control,
 			manifest: m,
+			limiter:  d.limiter,
 			openBlob: func(ctx context.Context) (io.ReadCloser, error) {
 				cast = true
 				blob, err := d.store.OpenBlob(ctx, m.Digest, m.Size)

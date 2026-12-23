@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/protocol"
 )
@@ -16,6 +18,7 @@ type sessionSend struct {
 	session  *coordinator.Session
 	manifest protocol.Manifest
 	openBlob func(context.Context) (io.ReadCloser, error)
+	limiter  *rate.Limiter
 }
 
 func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadlines, s sessionSend) error {
@@ -70,7 +73,13 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 			return err
 		}
 		defer func() { _ = src.Close() }()
-		return o.send(ctx, conn, s.manifest, src)
+		limiter := s.limiter
+		if limiter == nil {
+			limiter = o.newLimiter()
+		}
+		sent, err := o.send(ctx, conn, s.manifest, src, limiter)
+		s.session.RecordMulticastBytes(sent)
+		return err
 	})
 	if report := s.session.StatusReport(); report.FallbackOnly {
 		_, _ = fmt.Fprintf(os.Stderr, "skipped multicast for %s, using HTTP fallback\n", report.TransferID)
