@@ -13,6 +13,7 @@ import (
 	"os"
 
 	"github.com/containerd/platforms"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
@@ -23,11 +24,12 @@ import (
 )
 
 type imageSource struct {
-	store   *containerdstore.Store
-	group   netip.AddrPort
-	profile string
-	wait    coordinator.Deadlines
-	sender  senderOptions
+	store    *containerdstore.Store
+	registry containerdstore.Registry
+	group    netip.AddrPort
+	profile  string
+	wait     coordinator.Deadlines
+	sender   senderOptions
 }
 
 func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Delivery, retErr error) {
@@ -45,11 +47,17 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 		}
 	}()
 
-	blobs, err := s.store.ResolveImage(ctx, req.Image, platform)
+	name := req.Image
+	var blobs []ocispec.Descriptor
+	if req.Registry {
+		name, blobs, err = s.store.FetchImage(ctx, s.registry, req.Image, platform)
+	} else {
+		blobs, err = s.store.ResolveImage(ctx, name, platform)
+	}
 	if err != nil {
 		return nil, err
 	}
-	plan, err := imageplan.New(req.Image, s.group, s.profile, blobs)
+	plan, err := imageplan.New(name, s.group, s.profile, blobs)
 	if err != nil {
 		return nil, err
 	}
@@ -58,10 +66,11 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 		return nil, err
 	}
 	return &jobs.Delivery{
-		Handler: delivery.handler,
-		Run:     func() error { return delivery.run(ctx, s.wait, s.sender) },
-		Reports: delivery.reports,
-		Close:   release,
+		ResolvedImage: name,
+		Handler:       delivery.handler,
+		Run:           func() error { return delivery.run(ctx, s.wait, s.sender) },
+		Reports:       delivery.reports,
+		Close:         release,
 	}, nil
 }
 

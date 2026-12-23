@@ -1,0 +1,174 @@
+//go:build integration
+
+package containerdstore_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/specs-go"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-faster/couch/internal/containerdstore"
+)
+
+func TestRegistryImage(t *testing.T) {
+	socket := startContainerd(t)
+	store, err := containerdstore.Open(socket, "registry-test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	server, manifest, config, layer, downloads := testRepository(t)
+	host := server.Listener.Addr().String()
+	registry := containerdstore.Registry{Hosts: []string{host}, HTTPHost: host}
+	platform := ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	ctx, release, err := store.Lease(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = release() }()
+	name, blobs, err := store.FetchImage(ctx, registry, host+"/sample:latest", platform)
+	require.NoError(t, err)
+	require.Equal(t, host+"/sample@"+manifest.Digest.String(), name)
+	require.Len(t, blobs, 3)
+	require.Equal(t, &platform, blobs[2].Platform)
+	blobs[2].Platform = nil
+	require.Equal(t, []ocispec.Descriptor{config, layer, manifest}, blobs)
+	require.EqualValues(t, 1, downloads.Load())
+
+	require.NoError(t, release())
+	ctx, release, err = store.Lease(t.Context())
+	require.NoError(t, err)
+	resolved, err := store.ResolveImage(ctx, name, platform)
+	require.NoError(t, err)
+	require.Equal(t, blobs, resolved)
+
+	_, repeated, err := store.FetchImage(ctx, registry, name, platform)
+	require.NoError(t, err)
+	require.Equal(t, blobs, repeated)
+	require.EqualValues(t, 1, downloads.Load())
+
+	_, _, err = store.FetchImage(ctx, containerdstore.Registry{}, host+"/sample:latest", platform)
+	require.ErrorContains(t, err, "is not configured")
+}
+
+func startContainerd(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("requires a Linux containerd process")
+	}
+	executable, err := exec.LookPath("containerd")
+	if err != nil {
+		t.Skip("containerd is required for the registry integration test")
+	}
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "ctr.sock")
+	config := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.WriteFile(config, []byte(`version = 3
+disabled_plugins = [
+  "io.containerd.internal.v1.opt",
+  "io.containerd.cri.v1.images",
+  "io.containerd.cri.v1.runtime",
+  "io.containerd.grpc.v1.cri",
+  "io.containerd.monitor.task.v1.cgroups",
+  "io.containerd.monitor.container.v1.restart",
+]
+`), 0o600))
+	log, err := os.Create(filepath.Join(dir, "containerd.log"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if t.Failed() {
+			data, _ := os.ReadFile(log.Name())
+			t.Log(string(data))
+		}
+		_ = log.Close()
+	})
+	cmd := exec.CommandContext(t.Context(), executable, "--config", config, "--address", socket,
+		"--root", filepath.Join(dir, "root"), "--state", filepath.Join(dir, "state"))
+	cmd.Stdout, cmd.Stderr = log, log
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("unix", socket, time.Second)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 10*time.Second, 20*time.Millisecond)
+	return socket
+}
+
+type fixtureBlob struct {
+	desc ocispec.Descriptor
+	data []byte
+}
+
+func testRepository(t *testing.T) (server *httptest.Server, manifest, config, layer ocispec.Descriptor, gets *atomic.Int64) {
+	t.Helper()
+	content := make(map[string]fixtureBlob)
+	add := func(mediaType string, data []byte) ocispec.Descriptor {
+		d := ocispec.Descriptor{MediaType: mediaType, Size: int64(len(data)), Digest: digest.FromBytes(data)}
+		content[d.Digest.String()] = fixtureBlob{desc: d, data: data}
+		return d
+	}
+	encode := func(value any) []byte {
+		data, err := json.Marshal(value)
+		require.NoError(t, err)
+		return data
+	}
+	version := specs.Versioned{SchemaVersion: 2}
+	makeManifest := func(arch string) (ocispec.Descriptor, ocispec.Descriptor, ocispec.Descriptor) {
+		p := ocispec.Platform{OS: "linux", Architecture: arch}
+		layer := add(ocispec.MediaTypeImageLayer, []byte("layer-"+arch))
+		cfg := add(ocispec.MediaTypeImageConfig, encode(ocispec.Image{Platform: p}))
+		manifest := add(ocispec.MediaTypeImageManifest, encode(ocispec.Manifest{
+			Versioned: version, MediaType: ocispec.MediaTypeImageManifest, Config: cfg, Layers: []ocispec.Descriptor{layer},
+		}))
+		manifest.Platform = &p
+		return manifest, cfg, layer
+	}
+	amd64, config, layer := makeManifest("amd64")
+	arm64, _, armLayer := makeManifest("arm64")
+	index := add(ocispec.MediaTypeImageIndex, encode(ocispec.Index{
+		Versioned: version, MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{arm64, amd64},
+	}))
+	content["latest"] = content[index.Digest.String()]
+	var downloads atomic.Int64
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := path.Base(r.URL.Path)
+		object, ok := content[key]
+		if !ok || key == armLayer.Digest.String() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", object.desc.MediaType)
+		w.Header().Set("Content-Length", fmt.Sprint(object.desc.Size))
+		w.Header().Set("Docker-Content-Digest", object.desc.Digest.String())
+		if r.Method == http.MethodGet {
+			if key == layer.Digest.String() {
+				downloads.Add(1)
+			}
+			_, _ = io.Copy(w, bytes.NewReader(object.data))
+		}
+	}))
+	t.Cleanup(server.Close)
+	amd64.Platform = nil
+	return server, amd64, config, layer, &downloads
+}

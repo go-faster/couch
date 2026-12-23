@@ -39,10 +39,11 @@ preparation, probe reception, and outcome at `GET /v1/status`.
 
 ## Distribute a container image
 
-Start `couch daemon` with a source containerd namespace. Run `couch submit`
-for an image already present there, pass the job URL to each `couch agent`,
-and inspect per-blob results with `couch status`. Agents reuse cached blobs
-and register the verified image in their local containerd namespace.
+Start `couch daemon` with a source containerd namespace. To use an existing
+image there, run `couch submit`. To fetch an image from an allowed OCI registry
+first, configure `-registry-hosts` on the daemon and use `couch submit -registry`.
+Pass the job URL to each `couch agent` and inspect results with `couch status`.
+Agents reuse cached blobs and register verified content in local containerd.
 See the [containerd walkthrough](examples/containerd-image.md).
 
 ## Protocol
@@ -81,8 +82,8 @@ go test -race -tags=integration ./...
 make fuzz
 ```
 
-The image delivery MVP roadmap includes registry-backed submission,
-long-running agents, authenticated control, and durable assignment recovery.
+The image delivery MVP roadmap includes long-running agents, authenticated
+control, and durable assignment recovery.
 
 [alpha-badge]: https://img.shields.io/badge/-alpha-orange
 [alpha]: https://go-faster.org/docs/projects/status#alpha

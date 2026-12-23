@@ -24,6 +24,8 @@ func daemon(ctx context.Context, args []string) error {
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
 	var source imageSource
+	var registry registryOptions
+	registry.flags(flags)
 	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per blob (0 selects fallback)")
 	flags.DurationVar(&source.wait.Completion, "completion-timeout", 2*time.Minute, "time to collect results after multicast or fallback starts")
 	source.sender.flags(flags)
@@ -46,6 +48,10 @@ func daemon(ctx context.Context, args []string) error {
 		return fmt.Errorf("expected an IPv4 multicast address with a port, got %v", group)
 	}
 	source.group = group
+	source.registry, err = registry.config()
+	if err != nil {
+		return err
+	}
 	if *fec {
 		source.profile = protocol.ReedSolomon
 	}

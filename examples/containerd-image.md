@@ -36,3 +36,23 @@ For a LAN transfer, set `-listen` to a reachable address and use each host's
 multicast interface. Use `-containerd-socket` when the socket differs from
 `/run/containerd/containerd.sock`. The receiver's `-staging-dir` selects a
 filesystem for temporary blob data.
+
+## Fetch from an OCI registry
+
+Start the daemon with `-registry-hosts docker.io`. The source namespace can
+start empty. Add `-registry` when submitting the job.
+
+```sh
+/tmp/couch submit -registry -image docker.io/library/alpine:latest \
+  -platform linux/amd64 -agents receiver
+```
+
+The daemon resolves the tag and fetches the selected manifest, config, and
+compressed layers under a lease. Existing verified blobs are reused. The
+receiver registers the canonical platform manifest reference reported by
+`couch status` in `resolved_image`.
+
+For an authenticated registry, configure a single HTTPS registry host and
+pass `-registry-user` and `-registry-password-file` to the daemon.
+`-registry-http-host` enables plaintext for one explicitly allowed test
+registry.

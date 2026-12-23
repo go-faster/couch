@@ -14,7 +14,8 @@ import (
 func submit(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("couch submit", flag.ContinueOnError)
 	address := flags.String("coordinator", "http://127.0.0.1:8080", "coordinator daemon base URL")
-	image := flags.String("image", "", "image name in the daemon's source containerd namespace")
+	image := flags.String("image", "", "image name in source containerd or an OCI registry")
+	registry := flags.Bool("registry", false, "fetch the image from an OCI registry")
 	platform := flags.String("platform", "", "image platform (for example linux/amd64)")
 	agents := flags.String("agents", "", "comma-separated target agent IDs")
 	if err := flags.Parse(args); err != nil {
@@ -29,6 +30,7 @@ func submit(ctx context.Context, args []string) error {
 		Image:    *image,
 		Platform: *platform,
 		Agents:   splitAgents(*agents),
+		Registry: *registry,
 	})
 	if err != nil {
 		return err
