@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/jobskube"
 	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
 )
@@ -25,6 +26,9 @@ func daemon(ctx context.Context, args []string) error {
 	groupName := flags.String("group", "239.255.42.99:5000", "IPv4 multicast address and port")
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
+	journalName := flags.String("kube-journal", "", "use this Kubernetes ConfigMap as the durable job journal")
+	journalNamespace := flags.String("kube-namespace", "", "namespace of the Kubernetes job journal")
+	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for the job journal (defaults to in-cluster credentials)")
 	var source imageSource
 	var tlsFiles mtls.Files
 	tlsFlags(flags, &tlsFiles)
@@ -67,6 +71,18 @@ func daemon(ctx context.Context, args []string) error {
 	source.store = store
 
 	service := jobs.New(*jobTimeout, source.prepare)
+	if *journalName != "" {
+		journal, err := jobskube.Open(*kubeconfig, *journalNamespace, *journalName)
+		if err != nil {
+			return err
+		}
+		service, err = jobs.NewDurable(ctx, *jobTimeout, source.prepare, journal)
+		if err != nil {
+			return err
+		}
+	} else if *journalNamespace != "" || *kubeconfig != "" {
+		return errors.New("kube-namespace and kubeconfig require kube-journal")
+	}
 	var tlsConfig *tls.Config
 	handler := service.Handler()
 	if tlsFiles.Enabled() {

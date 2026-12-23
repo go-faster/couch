@@ -42,6 +42,8 @@ type Status struct {
 // Delivery owns a prepared image transfer and its resources.
 type Delivery struct {
 	ResolvedImage string
+	Blobs         []Blob
+	RateMiB       int
 	Handler       http.Handler
 	Run           func() error
 	Reports       func() []coordinator.StatusReport
@@ -50,6 +52,7 @@ type Delivery struct {
 
 type job struct {
 	status   Status
+	record   Record
 	attempt  string
 	prepared chan struct{}
 	delivery *Delivery
@@ -61,6 +64,7 @@ type Service struct {
 	prepare func(context.Context, Request) (*Delivery, error)
 	timeout time.Duration
 	queue   chan *job
+	journal Journal
 
 	mu      sync.Mutex
 	started bool
@@ -74,27 +78,30 @@ func New(timeout time.Duration, prepare func(context.Context, Request) (*Deliver
 	return &Service{
 		prepare: prepare,
 		timeout: timeout,
-		queue:   make(chan *job, queueCapacity),
+		queue:   make(chan *job, queueCapacity+1),
 		jobs:    make(map[string]*job),
 		history: make([]string, 0, historyLimit),
 	}
 }
 
-func (s *Service) enqueue(req Request) (string, error) {
+func (s *Service) enqueue(ctx context.Context, req Request) (string, error) {
 	id := rand.Text()
 	entry := &job{
 		status:   Status{ID: id, Phase: Queued, Request: req},
 		prepared: make(chan struct{}),
 	}
+	entry.record = Record{Status: entry.status}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	select {
-	case s.queue <- entry:
-		s.jobs[id] = entry
-		return id, nil
-	default:
+	if len(s.queue) >= queueCapacity {
 		return "", errQueueFull
 	}
+	if err := s.admit(ctx, entry.record); err != nil {
+		return "", err
+	}
+	s.queue <- entry
+	s.jobs[id] = entry
+	return id, nil
 }
 
 // Run processes jobs until ctx is canceled.
@@ -111,38 +118,89 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case entry := <-s.queue:
-			s.execute(ctx, entry)
+			if err := s.execute(ctx, entry); err != nil && ctx.Err() == nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (s *Service) execute(ctx context.Context, entry *job) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+func (s *Service) execute(parent context.Context, entry *job) error {
+	request := entry.status.Request
+	previous := entry.record.Attempt
+	if previous != nil {
+		if err := waitForExpiry(parent, previous.ExpiresAt); err != nil {
+			return err
+		}
+		if entry.record.Runs >= maxRuns {
+			return s.finishPreparation(parent, entry, errors.New("assignment expired after restart retry"))
+		}
+		if request.Registry {
+			request.Image = entry.status.ResolvedImage
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
 	s.mu.Lock()
 	entry.status.Phase = Preparing
 	s.mu.Unlock()
 
-	delivery, err := s.prepare(ctx, entry.status.Request)
+	delivery, err := s.prepare(ctx, request)
 	if err != nil {
-		s.finish(entry, nil, err)
-		close(entry.prepared)
-		return
+		return s.finishPreparation(parent, entry, err)
+	}
+	if previous != nil && !sameBlobs(previous.Blobs, delivery.Blobs) {
+		err := errors.Join(errors.New("image content changed since the previous assignment"), delivery.Close())
+		return s.finishPreparation(parent, entry, err)
+	}
+	attempt := rand.Text()
+	if s.journal != nil {
+		if len(delivery.Blobs) == 0 || delivery.RateMiB <= 0 {
+			err := errors.Join(errors.New("delivery did not provide a durable assignment"), delivery.Close())
+			return s.finishPreparation(parent, entry, err)
+		}
+		expires, _ := ctx.Deadline()
+		next := entry.record
+		next.Status.Phase = Running
+		next.Status.ResolvedImage = delivery.ResolvedImage
+		next.Attempt = &Assignment{ID: attempt, ExpiresAt: expires, RateMiB: delivery.RateMiB, Blobs: delivery.Blobs}
+		next.Runs++
+		if err := s.saveRecord(ctx, entry.record, next); err != nil {
+			return errors.Join(err, delivery.Close())
+		}
+		entry.record = next
+	}
+	if err := ctx.Err(); err != nil {
+		return s.finishPreparation(parent, entry, errors.Join(err, delivery.Close()))
 	}
 	s.mu.Lock()
 	entry.status.Phase = Running
 	entry.status.ResolvedImage = delivery.ResolvedImage
-	entry.attempt = rand.Text()
+	entry.attempt = attempt
 	entry.ctx = ctx
 	entry.delivery = delivery
 	s.active = entry
 	close(entry.prepared)
 	s.mu.Unlock()
 
-	err = delivery.Run()
+	jobErr := delivery.Run()
 	cancel()
-	s.finish(entry, delivery.Reports(), errors.Join(err, delivery.Close()))
+	jobErr = errors.Join(jobErr, delivery.Close())
+	if err := s.completeRecord(parent, entry, jobErr); err != nil {
+		return err
+	}
+	s.finish(entry, delivery.Reports(), jobErr)
+	return nil
+}
+
+func (s *Service) finishPreparation(ctx context.Context, entry *job, err error) error {
+	if persistErr := s.completeRecord(ctx, entry, err); persistErr != nil {
+		return persistErr
+	}
+	s.finish(entry, nil, err)
+	close(entry.prepared)
+	return nil
 }
 
 func (s *Service) finish(entry *job, reports []coordinator.StatusReport, err error) {

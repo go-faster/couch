@@ -65,8 +65,19 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	if err != nil {
 		return nil, err
 	}
+	assignments := make([]jobs.Blob, 0, len(plan.Transfers))
+	for _, transfer := range plan.Transfers {
+		assignments = append(assignments, jobs.Blob{
+			Digest:     fmt.Sprintf("sha256:%x", transfer.Digest),
+			Size:       transfer.Size,
+			Group:      transfer.Group.String(),
+			TransferID: fmt.Sprintf("%x", transfer.TransferID),
+		})
+	}
 	return &jobs.Delivery{
 		ResolvedImage: name,
+		Blobs:         assignments,
+		RateMiB:       s.sender.rateMiB,
 		Handler:       delivery.handler,
 		Run:           func() error { return delivery.run(ctx, s.wait, s.sender) },
 		Reports:       delivery.reports,

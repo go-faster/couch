@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: couch-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: couch
+  namespace: couch-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: couch-jobs
+  namespace: couch-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: couch-journal
+  namespace: couch-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["couch-jobs"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: couch-journal
+  namespace: couch-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: couch-journal
+subjects:
+  - kind: ServiceAccount
+    name: couch
+    namespace: couch-system
