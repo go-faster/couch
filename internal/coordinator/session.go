@@ -67,6 +67,16 @@ type Deadlines struct {
 	Completion time.Duration
 }
 
+// Dispatch selects the transport for a prepared blob.
+type Dispatch uint8
+
+const (
+	dispatchAfterProbes Dispatch = iota
+	CastMulticast
+	UseFallback
+	AwaitCached
+)
+
 // Session coordinates one transfer to a fixed set of agents.
 type Session struct {
 	manifest    []byte
@@ -158,7 +168,7 @@ func agentIndexes(agents []string) (map[string]int, error) {
 // Run starts casting when the agents are ready or already complete, or at the deadline.
 // It collects reports after casting, including when sending failed.
 func (s *Session) Run(ctx context.Context, wait Deadlines, cast func(context.Context) error) error {
-	return s.run(ctx, wait, nil, cast)
+	return s.run(ctx, wait, nil, cast, dispatchAfterProbes)
 }
 
 // RunWithProbes casts only when a pending target confirms multicast reachability.
@@ -169,7 +179,15 @@ func (s *Session) RunWithProbes(
 	probe func(context.Context, protocol.Probe) error,
 	cast func(context.Context) error,
 ) error {
-	return s.run(ctx, wait, probe, cast)
+	return s.run(ctx, wait, probe, cast, dispatchAfterProbes)
+}
+
+// RunPrepared dispatches using an existing channel decision and waits for blob results.
+func (s *Session) RunPrepared(ctx context.Context, completion time.Duration, dispatch Dispatch, cast func(context.Context) error) error {
+	if dispatch < CastMulticast || dispatch > AwaitCached {
+		return errors.New("invalid blob dispatch")
+	}
+	return s.run(ctx, Deadlines{Completion: completion}, nil, cast, dispatch)
 }
 
 func (s *Session) run(
@@ -177,6 +195,7 @@ func (s *Session) run(
 	wait Deadlines,
 	probe func(context.Context, protocol.Probe) error,
 	cast func(context.Context) error,
+	dispatch Dispatch,
 ) error {
 	if wait.Ready < 0 || wait.Completion <= 0 {
 		return errors.New("readiness timeout must be nonnegative and completion timeout must be positive")
@@ -184,12 +203,14 @@ func (s *Session) run(
 	if !s.running.CompareAndSwap(false, true) {
 		return errors.New("transfer session already started")
 	}
-	s.setPhase(Preparing)
 	defer s.setPhase(Finished)
-	if probe == nil {
-		_ = waitUntil(ctx, s.allReady, wait.Ready)
-	} else {
-		s.waitForProbes(ctx, wait.Ready, probe)
+	if dispatch == dispatchAfterProbes {
+		s.setPhase(Preparing)
+		if probe == nil {
+			_ = waitUntil(ctx, s.allReady, wait.Ready)
+		} else {
+			s.waitForProbes(ctx, wait.Ready, probe)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -201,11 +222,18 @@ func (s *Session) run(
 		allComplete = allComplete && agent.Result == Complete
 		castBlob = castBlob || (agent.Result == "" && agent.ProbeReceived)
 	}
-	if !allComplete {
+	if dispatch == dispatchAfterProbes {
 		if castBlob {
+			dispatch = CastMulticast
+		} else {
+			dispatch = UseFallback
+		}
+	}
+	if !allComplete {
+		if dispatch == CastMulticast {
 			s.transition(Casting, time.Now())
 		} else {
-			s.fallbackOnly = true
+			s.fallbackOnly = dispatch == UseFallback
 			s.transition(Collecting, time.Now())
 		}
 	}
@@ -215,7 +243,7 @@ func (s *Session) run(
 		return nil
 	}
 	var castErr error
-	if castBlob {
+	if dispatch == CastMulticast {
 		castErr = cast(ctx)
 		s.setPhase(Collecting)
 	}
@@ -288,6 +316,10 @@ func (s *Session) setPhase(phase Phase) {
 func (s *Session) markReady(index int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.markReadyLocked(index)
+}
+
+func (s *Session) markReadyLocked(index int) {
 	select {
 	case <-s.dispatched:
 		return

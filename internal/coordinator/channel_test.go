@@ -1,0 +1,121 @@
+package coordinator
+
+import (
+	"context"
+	"net/http"
+	"net/netip"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-faster/couch/internal/protocol"
+)
+
+func TestChannelProbe(t *testing.T) {
+	t.Parallel()
+
+	const readiness = time.Second
+	for _, tt := range []struct {
+		name        string
+		alice       ChannelPreparation
+		bob         ChannelPreparation
+		lateBob     bool
+		ackAlice    bool
+		timeout     time.Duration
+		wantSent    uint32
+		wantElapsed time.Duration
+		wantBlob    [2]Dispatch
+	}{
+		{
+			name:     "overlapping caches and one blocked path",
+			alice:    ChannelPreparation{Joined: true, Missing: []bool{false, true}},
+			bob:      ChannelPreparation{Joined: true, Missing: []bool{true, true}},
+			ackAlice: true, timeout: readiness, wantSent: probeCount, wantElapsed: readiness,
+			wantBlob: [2]Dispatch{UseFallback, CastMulticast},
+		},
+		{
+			name:     "one explicit HTTP receiver",
+			alice:    ChannelPreparation{Joined: true, Missing: []bool{true, false}},
+			bob:      ChannelPreparation{Missing: []bool{true, true}},
+			ackAlice: true, timeout: readiness, wantSent: 1,
+			wantBlob: [2]Dispatch{CastMulticast, UseFallback},
+		},
+		{
+			name:    "unknown receiver can join after dispatch",
+			alice:   ChannelPreparation{Joined: true, Missing: []bool{false, true}},
+			bob:     ChannelPreparation{Joined: true, Missing: []bool{false, true}},
+			lateBob: true, ackAlice: true, timeout: readiness, wantSent: probeCount, wantElapsed: readiness,
+			wantBlob: [2]Dispatch{UseFallback, CastMulticast},
+		},
+		{
+			name:    "zero path confirmations",
+			alice:   ChannelPreparation{Joined: true, Missing: []bool{true, true}},
+			bob:     ChannelPreparation{Joined: true, Missing: []bool{true, true}},
+			timeout: readiness, wantSent: probeCount, wantElapsed: readiness,
+			wantBlob: [2]Dispatch{UseFallback, UseFallback},
+		},
+		{
+			name:    "both receivers cached",
+			alice:   ChannelPreparation{Missing: []bool{false, false}},
+			bob:     ChannelPreparation{Missing: []bool{false, false}},
+			timeout: readiness, wantBlob: [2]Dispatch{AwaitCached, AwaitCached},
+		},
+		{
+			name:     "HTTP-only policy",
+			alice:    ChannelPreparation{Joined: true, Missing: []bool{true, true}},
+			bob:      ChannelPreparation{Joined: true, Missing: []bool{true, true}},
+			wantBlob: [2]Dispatch{UseFallback, UseFallback},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				id := protocol.TransferID{1}
+				p, err := NewChannelProbe(id, netip.MustParseAddrPort("239.255.42.99:5000"), []string{"alice", "bob"}, 2)
+				require.NoError(t, err)
+				httpClient := &http.Client{Transport: inProcessTransport{handler: p.Handler()}}
+				alice, err := NewClient("http://coordinator.test", "alice", httpClient)
+				require.NoError(t, err)
+				bob, err := NewClient("http://coordinator.test", "bob", httpClient)
+				require.NoError(t, err)
+				type decision struct {
+					fallback bool
+					err      error
+				}
+				prepare := func(client *Client, prep ChannelPreparation) <-chan decision {
+					done := make(chan decision, 1)
+					go func() {
+						fallback, err := client.PrepareChannel(t.Context(), id, prep)
+						done <- decision{fallback: fallback, err: err}
+					}()
+					return done
+				}
+				a := prepare(alice, tt.alice)
+				var b <-chan decision
+				if !tt.lateBob {
+					b = prepare(bob, tt.bob)
+				}
+				synctest.Wait()
+				start := time.Now()
+				require.NoError(t, p.Run(t.Context(), tt.timeout, func(ctx context.Context, probe protocol.Probe) error {
+					if tt.ackAlice {
+						return alice.ReportProbe(ctx, probe)
+					}
+					return nil
+				}))
+				require.Equal(t, tt.wantElapsed, time.Since(start))
+				require.Equal(t, tt.wantSent, p.StatusReport().ProbesSent)
+				require.Equal(t, decision{fallback: !tt.ackAlice}, <-a)
+				if tt.lateBob {
+					b = prepare(bob, tt.bob)
+				}
+				require.Equal(t, decision{fallback: true}, <-b)
+				for i, want := range tt.wantBlob {
+					require.Equal(t, want, p.Dispatch(i))
+				}
+			})
+		})
+	}
+}

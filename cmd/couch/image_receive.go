@@ -11,6 +11,7 @@ import (
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/protocol"
 )
 
 func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout time.Duration) error {
@@ -37,6 +38,16 @@ func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout
 	defer func() { _ = release() }()
 
 	receive := imageReceiver{options: o, address: address, id: id, timeout: timeout}
+	if plan.ProbeID != (protocol.TransferID{}) {
+		setupCtx, stop := context.WithTimeout(leaseCtx, timeout)
+		channel, err := o.prepareImageChannel(setupCtx, address, id, plan, store)
+		stop()
+		if err != nil {
+			return fmt.Errorf("prepare image channel: %w", err)
+		}
+		defer channel.close()
+		receive.channel = channel
+	}
 	for i := range plan.Transfers {
 		if err := receive.blob(leaseCtx, plan, i, store); err != nil {
 			return err
@@ -51,6 +62,7 @@ type imageReceiver struct {
 	address string
 	id      string
 	timeout time.Duration
+	channel *imageChannel
 }
 
 func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, store *containerdstore.Store) error {
@@ -77,7 +89,7 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 	if r.options.fallbackURL == "" {
 		r.options.fallbackURL = endpoint
 	}
-	receiveErr := r.options.receiveBlob(transferCtx, m, control, store)
+	receiveErr := r.options.receiveBlob(transferCtx, m, control, store, r.channel)
 	if receiveErr == nil && i == len(plan.Transfers)-1 {
 		receiveErr = store.RegisterImage(transferCtx, plan.Name, plan.Target())
 	}

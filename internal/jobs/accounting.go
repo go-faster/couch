@@ -41,7 +41,7 @@ func RecordOriginBytes(ctx context.Context, size uint64) {
 	}
 }
 
-func (a *attemptAccounting) report(phase Phase, transfers []coordinator.StatusReport) AttemptReport {
+func (a *attemptAccounting) report(phase Phase, transfers []coordinator.StatusReport, probe *coordinator.StatusReport) AttemptReport {
 	out := AttemptReport{
 		ID:          a.id,
 		Phase:       phase,
@@ -51,6 +51,9 @@ func (a *attemptAccounting) report(phase Phase, transfers []coordinator.StatusRe
 	}
 	if phase == Preparing {
 		out.Preparation = out.Elapsed
+	}
+	if probe != nil {
+		out.Timing.Readiness = probe.Timing.Readiness
 	}
 	for _, report := range transfers {
 		out.Timing.Readiness += report.Timing.Readiness
@@ -85,7 +88,7 @@ func interruptedAttempt(attempts []AttemptReport, id string) []AttemptReport {
 	return withAttempt(attempts, AttemptReport{ID: id, Phase: Interrupted})
 }
 
-func (s *Service) checkpointAccounting(ctx context.Context, record Record, account *attemptAccounting, reports func() []coordinator.StatusReport) func() {
+func (s *Service) checkpointAccounting(ctx context.Context, record Record, account *attemptAccounting, delivery *Delivery) func() {
 	if s.journal == nil {
 		return func() {}
 	}
@@ -101,7 +104,8 @@ func (s *Service) checkpointAccounting(ctx context.Context, record Record, accou
 				return
 			case <-ticker.C:
 				next := record
-				next.Status.Attempts = withAttempt(record.Status.Attempts, account.report(Running, reports()))
+				report := account.report(Running, delivery.Reports(), delivery.channelProbe())
+				next.Status.Attempts = withAttempt(record.Status.Attempts, report)
 				// The assignment is already durable. A later sample or the final
 				// save can replace this sample after a transient state-store error.
 				_ = s.saveRecord(ctx, record, next)

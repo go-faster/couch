@@ -26,8 +26,14 @@ type readCase struct {
 }
 
 func readCases() []readCase {
+	const probe = `"probe_id":"00000000000000000000000000000003",`
+	withProbe := strings.Replace(fixture, `"transfers"`, probe+`"transfers"`, 1)
 	return []readCase{
 		{name: "image plan", data: fixture, ok: true},
+		{name: "image plan with channel probe", data: withProbe, ok: true},
+		{name: "probe ID collides with blob", data: strings.Replace(withProbe, "00000000000000000000000000000003", "00000000000000000000000000000001", 1)},
+		{name: "oversized probe ID", data: strings.Replace(withProbe, "00000000000000000000000000000003", strings.Repeat("a", 64), 1)},
+		{name: "multiple channels with one probe", data: strings.Replace(withProbe, "239.255.42.99", "239.255.42.100", 1)},
 		{name: "invalid JSON", data: "{"},
 		{name: "wrong version", data: strings.Replace(fixture, "version\":1", "version\":2", 1)},
 		{name: "missing config", data: strings.Replace(fixture, configManifest+",", "", 1)},

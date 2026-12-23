@@ -46,6 +46,8 @@ image there, run `couch submit`. To fetch an image from an allowed OCI registry
 first, configure `-registry-hosts` on the daemon and use `couch submit -registry`.
 Pass the job URL to each `couch agent` and inspect results with `couch status`.
 Agents reuse cached blobs and register verified content in local containerd.
+Image jobs probe the multicast channel once. Receivers that confirm the
+probe share subsequent blob casts. Other receivers use HTTP immediately.
 Use `couch agent -follow` with mTLS to receive jobs continuously.
 See the [containerd walkthrough](examples/containerd-image.md).
 

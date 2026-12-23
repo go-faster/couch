@@ -166,15 +166,28 @@ const (
 func (s *scenario) verifyDelivery(mode deliveryMode, fromRegistry bool) jobs.Status {
 	s.t.Helper()
 	status := s.complete(s.submit(fromRegistry))
+	probe := status.ChannelProbe
+	require.NotNil(s.t, probe)
+	require.Len(s.t, probe.Agents, len(s.lab.receivers))
+	if mode == httpOnly || mode == warm {
+		require.Zero(s.t, probe.ProbesSent)
+	} else {
+		require.Positive(s.t, probe.ProbesSent)
+		require.LessOrEqual(s.t, probe.ProbesSent, uint32(3))
+	}
+	require.Equal(s.t, mode == httpOnly, probe.FallbackOnly)
 	for _, transfer := range status.Transfers {
 		require.Len(s.t, transfer.Agents, len(s.lab.receivers), "%+v", transfer)
+		require.Zero(s.t, transfer.ProbesSent)
+		require.Zero(s.t, transfer.Timing.Readiness)
 		var attributed uint64
 		for i, r := range s.lab.receivers {
 			agent := transfer.Agents[i]
 			require.Equal(s.t, r.id, agent.ID)
 			require.Equal(s.t, coordinator.Complete, agent.Result, "%+v", transfer)
 			wantProbe := mode == multicast || (mode == mixed && i != len(s.lab.receivers)-1)
-			require.Equal(s.t, wantProbe, agent.ProbeReceived, "%+v", transfer)
+			require.Equal(s.t, r.id, probe.Agents[i].ID)
+			require.Equal(s.t, wantProbe, probe.Agents[i].ProbeReceived, "%+v", probe)
 			attributed += agent.FallbackBytes
 			if mode == httpOnly || (mode == mixed && !wantProbe) {
 				require.Positive(s.t, agent.FallbackBytes, "%+v", transfer)
@@ -183,9 +196,6 @@ func (s *scenario) verifyDelivery(mode deliveryMode, fromRegistry bool) jobs.Sta
 		require.Equal(s.t, transfer.FallbackBytes, attributed)
 		require.Equal(s.t, transfer.MulticastBytes, transfer.DataBytes+transfer.ParityBytes)
 		require.Equal(s.t, mode == httpOnly, transfer.FallbackOnly, "%+v", transfer)
-		if mode == warm {
-			require.Zero(s.t, transfer.ProbesSent)
-		}
 	}
 	bytes := countDelivery(status)
 	if mode == multicast || mode == mixed {

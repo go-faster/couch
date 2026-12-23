@@ -43,7 +43,7 @@ tests that require real multicast behind the `integration` build tag.
 - **FEC is opt-in.** `rs32-4` sends four parity shards per 32 data chunks.
   Parity uses marker 2 and its own sequence space. The final block is zero-padded.
 - **Probes use the cast socket.** Marker 3 carries the session challenge.
-  `Session.StatusReport` separates preparation, probe reception, and result.
+  Image jobs probe once and reuse the sender and receiver sockets.
 - **Repair only what is missing.** Reconstruct with FEC first. `transfer.Fallback`
   fetches exact byte ranges by digest. HTTP uses `206` with a matching
   `Content-Range`. A digest mismatch after multicast can trigger a full fetch.
@@ -53,7 +53,8 @@ tests that require real multicast behind the `integration` build tag.
   transfers lease content until registration links the manifest to its children.
 - **Bound the readiness wait.** Cast when all pending targets confirm a probe.
   At the deadline, require at least one confirmation or use origin fallback.
-  Skip blobs already complete on every target.
+  Image agents use the job decision for all blobs. Skip casts when verified
+  cache inventory covers every target.
 
 ## Direction
 

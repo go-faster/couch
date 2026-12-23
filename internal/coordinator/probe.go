@@ -62,6 +62,11 @@ func (s *Session) waitForProbes(ctx context.Context, timeout time.Duration, send
 func (s *Session) markProbe(index int, sequence uint32, challenge [16]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	select {
+	case <-s.dispatched:
+		return false
+	default:
+	}
 	agent := &s.agents[index]
 	if !agent.Prepared || sequence >= s.probeAttempts || challenge != s.challenge {
 		return false

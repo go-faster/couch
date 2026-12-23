@@ -36,6 +36,7 @@ type Status struct {
 	Request       Request                    `json:"request"`
 	ResolvedImage string                     `json:"resolved_image,omitempty"`
 	Transfers     []coordinator.StatusReport `json:"transfers,omitempty"`
+	ChannelProbe  *coordinator.StatusReport  `json:"channel_probe,omitempty"`
 	Attempts      []AttemptReport            `json:"attempts,omitempty"`
 	Error         string                     `json:"error,omitempty"`
 }
@@ -48,7 +49,16 @@ type Delivery struct {
 	Handler       http.Handler
 	Run           func() error
 	Reports       func() []coordinator.StatusReport
+	ChannelReport func() coordinator.StatusReport
 	Close         func() error
+}
+
+func (d *Delivery) channelProbe() *coordinator.StatusReport {
+	if d == nil || d.ChannelReport == nil {
+		return nil
+	}
+	report := d.ChannelReport()
+	return &report
 }
 
 type job struct {
@@ -169,7 +179,7 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 		next := entry.record
 		next.Status.Phase = Running
 		next.Status.ResolvedImage = delivery.ResolvedImage
-		next.Status.Attempts = withAttempt(next.Status.Attempts, account.report(Running, nil))
+		next.Status.Attempts = withAttempt(next.Status.Attempts, account.report(Running, nil, nil))
 		next.Attempt = &Assignment{ID: attempt, ExpiresAt: expires, RateMiB: delivery.RateMiB, Blobs: delivery.Blobs}
 		next.Runs++
 		if err := s.saveRecord(ctx, entry.record, next); err != nil {
@@ -190,7 +200,7 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 	close(entry.prepared)
 	s.mu.Unlock()
 
-	stopCheckpointing := s.checkpointAccounting(ctx, entry.record, account, delivery.Reports)
+	stopCheckpointing := s.checkpointAccounting(ctx, entry.record, account, delivery)
 	jobErr := delivery.Run()
 	stopCheckpointing()
 	cancel()
@@ -212,8 +222,9 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 		phase = Failed
 	}
 	attempts := entry.record.Status.Attempts
+	channel := entry.delivery.channelProbe()
 	if entry.account != nil {
-		attempts = withAttempt(attempts, entry.account.report(phase, reports))
+		attempts = withAttempt(attempts, entry.account.report(phase, reports, channel))
 	}
 	if err := s.completeRecord(ctx, entry, phase, attempts, jobErr); err != nil {
 		return err
@@ -227,6 +238,7 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 		s.active = nil
 	}
 	entry.status.Transfers = reports
+	entry.status.ChannelProbe = channel
 	entry.status.Attempts = attempts
 	entry.status.Phase = phase
 	if jobErr != nil {
@@ -253,9 +265,10 @@ func (s *Service) status(id string) (Status, bool) {
 	s.mu.Unlock()
 	if delivery != nil {
 		result.Transfers = delivery.Reports()
+		result.ChannelProbe = delivery.channelProbe()
 	}
 	if account != nil {
-		result.Attempts = withAttempt(result.Attempts, account.report(result.Phase, result.Transfers))
+		result.Attempts = withAttempt(result.Attempts, account.report(result.Phase, result.Transfers, result.ChannelProbe))
 	}
 	return result, true
 }
