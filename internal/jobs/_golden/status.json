@@ -1,0 +1,34 @@
+{
+  "id": "test-job",
+  "phase": "complete",
+  "request": {
+    "image": "example.test/demo:local",
+    "platform": "linux/amd64",
+    "agents": [
+      "alice",
+      "bob"
+    ]
+  },
+  "transfers": [
+    {
+      "transfer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "group": "239.255.42.99:5000",
+      "phase": "finished",
+      "probes_sent": 1,
+      "agents": [
+        {
+          "id": "alice",
+          "prepared": true,
+          "probe_received": true,
+          "result": "complete"
+        },
+        {
+          "id": "bob",
+          "prepared": true,
+          "probe_received": false,
+          "result": "complete"
+        }
+      ]
+    }
+  ]
+}
