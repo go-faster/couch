@@ -23,7 +23,9 @@ tests that require real multicast behind the `integration` build tag.
 - `cmd/couch` — blob commands and the image job daemon, client, and agent.
 - `planner` — standalone blob placement, multicast paths, and capacity claims.
 - `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
-- `internal/jobs` — in-memory image job queue, HTTP API, and status history.
+- `internal/jobs` — image job queue, HTTP API, and durable assignment contract.
+- `internal/jobskube` — Kubernetes ConfigMap job journal.
+- `internal/mtls` — certificate-bound operator and agent identities.
 - `internal/imageplan` — one platform image as a sequence of blob sessions.
 - `internal/protocol` — JSON manifest, binary datagrams, and FEC profile.
 - `internal/multicast` — IPv4 UDP sockets and group membership.

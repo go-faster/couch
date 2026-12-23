@@ -83,7 +83,8 @@ go test -race -tags=integration ./...
 make fuzz
 ```
 
-The image delivery MVP roadmap includes durable assignment recovery.
+For restart recovery with one scheduler, see the
+[Kubernetes journal walkthrough](examples/kubernetes-journal.md).
 
 [alpha-badge]: https://img.shields.io/badge/-alpha-orange
 [alpha]: https://go-faster.org/docs/projects/status#alpha

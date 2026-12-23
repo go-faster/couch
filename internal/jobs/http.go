@@ -48,7 +48,7 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	id, err := s.enqueue(req)
+	id, err := s.enqueue(r.Context(), req)
 	if errors.Is(err, errQueueFull) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
