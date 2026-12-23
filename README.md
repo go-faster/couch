@@ -5,6 +5,8 @@ protocol carries opaque bytes, including OCI layers, Nix build outputs, DEB
 packages, OS images, and static files. Receivers verify the SHA-256 digest
 before publishing content.
 
+![Idealized comparison of unicast, peer-to-peer, and Couch multicast as the receiver count grows](assets/couch-full.gif)
+
 ## Distribute a file
 
 Run the coordinator in one terminal on Linux.
