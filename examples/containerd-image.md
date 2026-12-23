@@ -56,3 +56,26 @@ For an authenticated registry, configure a single HTTPS registry host and
 pass `-registry-user` and `-registry-password-file` to the daemon.
 `-registry-http-host` enables plaintext for one explicitly allowed test
 registry.
+
+## Run a persistent agent with mTLS
+
+Use a fleet CA to issue the daemon a server certificate for its HTTPS host.
+Issue client certificates with a Couch URI SAN for each role. A receiver
+named `receiver` uses `spiffe://couch/agent/receiver`. An operator uses a
+URI such as `spiffe://couch/operator/deployer`.
+
+```sh
+/tmp/couch daemon -listen 192.0.2.10:8443 -interface eth0 \
+  -tls-cert daemon.pem -tls-key daemon-key.pem -tls-ca fleet-ca.pem
+```
+
+```sh
+/tmp/couch agent -follow -id receiver -coordinator https://192.0.2.10:8443 \
+  -tls-cert receiver.pem -tls-key receiver-key.pem -tls-ca fleet-ca.pem \
+  -interface eth0 -containerd-namespace k8s.io
+```
+
+Use the operator certificate with `couch submit` and `couch status` and pass
+the same three TLS flags. The agent polls for its active assignment and uses
+the same client identity for control and HTTP fallback. Bulk UDP remains
+plaintext.

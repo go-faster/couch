@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/mtls"
 )
 
 func submit(ctx context.Context, args []string) error {
@@ -18,6 +19,8 @@ func submit(ctx context.Context, args []string) error {
 	registry := flags.Bool("registry", false, "fetch the image from an OCI registry")
 	platform := flags.String("platform", "", "image platform (for example linux/amd64)")
 	agents := flags.String("agents", "", "comma-separated target agent IDs")
+	var tlsFiles mtls.Files
+	tlsFlags(flags, &tlsFiles)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -26,7 +29,11 @@ func submit(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	job, err := jobs.Submit(ctx, *address, jobs.Request{
+	client, err := tlsFiles.Client()
+	if err != nil {
+		return err
+	}
+	job, err := (jobs.Client{HTTP: client}).Submit(ctx, *address, jobs.Request{
 		Image:    *image,
 		Platform: *platform,
 		Agents:   splitAgents(*agents),
@@ -42,6 +49,8 @@ func submit(ctx context.Context, args []string) error {
 func jobStatus(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("couch status", flag.ContinueOnError)
 	job := flags.String("job", "", "job URL printed by couch submit")
+	var tlsFiles mtls.Files
+	tlsFlags(flags, &tlsFiles)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -50,5 +59,9 @@ func jobStatus(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return jobs.WriteStatus(ctx, *job, os.Stdout)
+	client, err := tlsFiles.Client()
+	if err != nil {
+		return err
+	}
+	return (jobs.Client{HTTP: client}).WriteStatus(ctx, *job, os.Stdout)
 }

@@ -5,15 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"time"
+
+	"github.com/go-faster/couch/internal/mtls"
 )
 
 const (
 	jobsPath     = "/v1/jobs"
 	deliveryPath = "/delivery"
+	agentPath    = "/v1/agents"
 )
 
 type submittedJob struct {
 	ID string `json:"id"`
+}
+
+// Offer describes the currently active attempt for an authenticated agent.
+type Offer struct {
+	ID        string    `json:"id"`
+	Attempt   string    `json:"attempt"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Handler serves job submissions, status, and active image transfers.
@@ -21,11 +33,16 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+jobsPath, s.submit)
 	mux.HandleFunc("GET "+jobsPath+"/{id}", s.getStatus)
+	mux.HandleFunc("GET "+agentPath+"/{agent}/job", s.nextJob)
 	mux.HandleFunc(jobsPath+"/{id}"+deliveryPath+"/{path...}", s.serveDelivery)
 	return mux
 }
 
 func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
+	if !mtls.OperatorAllowed(r.Context()) {
+		http.Error(w, "operator identity required", http.StatusForbidden)
+		return
+	}
 	req, err := readRequest(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -45,12 +62,38 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) getStatus(w http.ResponseWriter, r *http.Request) {
+	if !mtls.OperatorAllowed(r.Context()) {
+		http.Error(w, "operator identity required", http.StatusForbidden)
+		return
+	}
 	result, ok := s.status(r.PathValue("id"))
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Service) nextJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("agent")
+	if !mtls.VerifiedAgent(r.Context(), id) {
+		http.Error(w, "matching agent identity required", http.StatusForbidden)
+		return
+	}
+	after := r.URL.Query().Get("after")
+	s.mu.Lock()
+	entry := s.active
+	if entry == nil || entry.attempt == after || entry.ctx.Err() != nil ||
+		!slices.Contains(entry.status.Request.Agents, id) {
+		s.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	expires, _ := entry.ctx.Deadline()
+	offer := Offer{ID: entry.status.ID, Attempt: entry.attempt, ExpiresAt: expires}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, offer)
 }
 
 func (s *Service) serveDelivery(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +103,10 @@ func (s *Service) serveDelivery(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if entry == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if !mtls.AgentAllowed(r.Context(), entry.status.Request.Agents...) {
+		http.Error(w, "agent is not a target of this job", http.StatusForbidden)
 		return
 	}
 	select {

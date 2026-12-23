@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,8 +12,14 @@ import (
 	"strings"
 )
 
+// Client submits jobs and retrieves status and agent offers.
+type Client struct{ HTTP *http.Client }
+
+// ErrUnauthorized means the coordinator rejected the caller's identity.
+var ErrUnauthorized = errors.New("coordinator authorization failed")
+
 // Submit queues a job and returns its status URL.
-func Submit(ctx context.Context, address string, req Request) (string, error) {
+func (c Client) Submit(ctx context.Context, address string, req Request) (string, error) {
 	if err := req.validate(); err != nil {
 		return "", err
 	}
@@ -29,7 +36,7 @@ func Submit(ctx context.Context, address string, req Request) (string, error) {
 		return "", err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(request)
+	resp, err := c.HTTP.Do(request)
 	if err != nil {
 		return "", err
 	}
@@ -53,12 +60,12 @@ func DeliveryURL(jobURL string) (string, error) {
 }
 
 // WriteStatus writes the daemon's JSON job status.
-func WriteStatus(ctx context.Context, jobURL string, dst io.Writer) error {
+func (c Client) WriteStatus(ctx context.Context, jobURL string, dst io.Writer) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jobURL, http.NoBody)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -68,6 +75,49 @@ func WriteStatus(ctx context.Context, jobURL string, dst io.Writer) error {
 	}
 	_, err = io.Copy(dst, resp.Body)
 	return err
+}
+
+// Next returns the active job for an agent, excluding the previous attempt.
+func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, error) {
+	base, err := url.Parse(address)
+	if err != nil {
+		return Offer{}, err
+	}
+	endpoint := base.JoinPath(agentPath, agent, "job")
+	query := endpoint.Query()
+	query.Set("after", after)
+	endpoint.RawQuery = query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), http.NoBody)
+	if err != nil {
+		return Offer{}, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return Offer{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return Offer{}, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return Offer{}, ErrUnauthorized
+	case http.StatusOK:
+		var offer Offer
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&offer); err != nil {
+			return Offer{}, fmt.Errorf("decode job offer: %w", err)
+		}
+		if offer.ID == "" || offer.Attempt == "" || offer.ExpiresAt.IsZero() {
+			return Offer{}, errors.New("coordinator returned an incomplete job offer")
+		}
+		return offer, nil
+	default:
+		return Offer{}, responseError("get agent job", resp)
+	}
+}
+
+// JobURL returns a job's status URL for its coordinator.
+func JobURL(address, id string) (string, error) {
+	return url.JoinPath(address, jobsPath, id)
 }
 
 func responseError(action string, resp *http.Response) error {

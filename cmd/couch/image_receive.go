@@ -24,7 +24,7 @@ func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout
 	}
 	defer func() { _ = store.Close() }()
 	setupCtx, stop := context.WithTimeout(ctx, timeout)
-	plan, err := imageplan.Fetch(setupCtx, address)
+	plan, err := imageplan.Fetch(setupCtx, address, o.httpClient)
 	stop()
 	if err != nil {
 		return fmt.Errorf("get image plan: %w", err)
@@ -59,7 +59,7 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 	if err != nil {
 		return err
 	}
-	control, err := coordinator.NewClient(endpoint, r.id, nil)
+	control, err := coordinator.NewClient(endpoint, r.id, r.options.httpClient)
 	if err != nil {
 		return err
 	}

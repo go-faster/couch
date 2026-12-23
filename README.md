@@ -44,6 +44,7 @@ image there, run `couch submit`. To fetch an image from an allowed OCI registry
 first, configure `-registry-hosts` on the daemon and use `couch submit -registry`.
 Pass the job URL to each `couch agent` and inspect results with `couch status`.
 Agents reuse cached blobs and register verified content in local containerd.
+Use `couch agent -follow` with mTLS to receive jobs continuously.
 See the [containerd walkthrough](examples/containerd-image.md).
 
 ## Protocol
@@ -82,8 +83,7 @@ go test -race -tags=integration ./...
 make fuzz
 ```
 
-The image delivery MVP roadmap includes long-running agents, authenticated
-control, and durable assignment recovery.
+The image delivery MVP roadmap includes durable assignment recovery.
 
 [alpha-badge]: https://img.shields.io/badge/-alpha-orange
 [alpha]: https://go-faster.org/docs/projects/status#alpha

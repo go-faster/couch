@@ -18,7 +18,7 @@ func TransferPath(id protocol.TransferID) string {
 }
 
 // Fetch reads the plan from an image coordinator.
-func Fetch(ctx context.Context, base string) (Plan, error) {
+func Fetch(ctx context.Context, base string, client *http.Client) (Plan, error) {
 	endpoint, err := url.JoinPath(base, Path)
 	if err != nil {
 		return Plan{}, err
@@ -27,7 +27,7 @@ func Fetch(ctx context.Context, base string) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return Plan{}, err
 	}

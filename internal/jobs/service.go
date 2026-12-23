@@ -50,6 +50,7 @@ type Delivery struct {
 
 type job struct {
 	status   Status
+	attempt  string
 	prepared chan struct{}
 	delivery *Delivery
 	ctx      context.Context
@@ -64,6 +65,7 @@ type Service struct {
 	mu      sync.Mutex
 	started bool
 	jobs    map[string]*job
+	active  *job
 	history []string
 }
 
@@ -131,8 +133,10 @@ func (s *Service) execute(ctx context.Context, entry *job) {
 	s.mu.Lock()
 	entry.status.Phase = Running
 	entry.status.ResolvedImage = delivery.ResolvedImage
+	entry.attempt = rand.Text()
 	entry.ctx = ctx
 	entry.delivery = delivery
+	s.active = entry
 	close(entry.prepared)
 	s.mu.Unlock()
 
@@ -146,6 +150,9 @@ func (s *Service) finish(entry *job, reports []coordinator.StatusReport, err err
 	defer s.mu.Unlock()
 	entry.delivery = nil
 	entry.ctx = nil
+	if s.active == entry {
+		s.active = nil
+	}
 	entry.status.Transfers = reports
 	entry.status.Phase = Complete
 	if err != nil {
