@@ -33,7 +33,7 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 		conn, err = o.open()
 		return err
 	}
-	return s.session.RunWithProbes(ctx, wait, func(ctx context.Context, p protocol.Probe) error {
+	err := s.session.RunWithProbes(ctx, wait, func(ctx context.Context, p protocol.Probe) error {
 		if err := open(); err != nil {
 			return err
 		}
@@ -72,4 +72,11 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 		defer func() { _ = src.Close() }()
 		return o.send(ctx, conn, s.manifest, src)
 	})
+	if report := s.session.StatusReport(); report.FallbackOnly {
+		_, _ = fmt.Fprintf(os.Stderr, "skipped multicast for %s, using HTTP fallback\n", report.TransferID)
+		if report.ProbeError != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "multicast probe: %s\n", report.ProbeError)
+		}
+	}
+	return err
 }

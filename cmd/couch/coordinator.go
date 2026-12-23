@@ -22,8 +22,8 @@ func coordinate(ctx context.Context, args []string) error {
 	manifestPath := flags.String("manifest", "", "path to the transfer manifest")
 	agents := flags.String("agents", "", "comma-separated target agent IDs")
 	listen := flags.String("listen", "127.0.0.1:8080", "HTTP control and fallback listen address")
-	readyTimeout := flags.Duration("ready-timeout", 5*time.Second, "maximum wait before casting")
-	completionTimeout := flags.Duration("completion-timeout", 2*time.Minute, "time after casting to collect results")
+	readyTimeout := flags.Duration("ready-timeout", 5*time.Second, "maximum wait for multicast confirmations (0 selects fallback)")
+	completionTimeout := flags.Duration("completion-timeout", 2*time.Minute, "time to collect results after multicast or fallback starts")
 	var sender senderOptions
 	sender.flags(flags)
 	if err := flags.Parse(args); err != nil {

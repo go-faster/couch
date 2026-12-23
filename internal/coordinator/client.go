@@ -54,14 +54,16 @@ func (c *Client) Manifest(ctx context.Context) (protocol.Manifest, error) {
 	return protocol.ReadManifest(resp.Body)
 }
 
-// Ready reports local preparation and waits for casting to start.
-func (c *Client) Ready(ctx context.Context, transferID protocol.TransferID) error {
-	return c.update(ctx, transferID, readyPath)
+// Ready reports local preparation and returns whether to use fallback immediately.
+func (c *Client) Ready(ctx context.Context, transferID protocol.TransferID) (fallbackOnly bool, err error) {
+	header, err := c.update(ctx, transferID, readyPath)
+	return header.Get(deliveryHeader) == deliveryFallback, err
 }
 
 // ReportProbe confirms that the agent received a multicast probe.
 func (c *Client) ReportProbe(ctx context.Context, p protocol.Probe) error {
-	return c.update(ctx, p.TransferID, probePath, strconv.FormatUint(uint64(p.Sequence), 10), fmt.Sprintf("%x", p.Challenge))
+	_, err := c.update(ctx, p.TransferID, probePath, strconv.FormatUint(uint64(p.Sequence), 10), fmt.Sprintf("%x", p.Challenge))
+	return err
 }
 
 // Report submits the agent's terminal outcome.
@@ -69,21 +71,22 @@ func (c *Client) Report(ctx context.Context, transferID protocol.TransferID, res
 	if result != Complete && result != Failed {
 		return fmt.Errorf("invalid transfer result %q", result)
 	}
-	return c.update(ctx, transferID, string(result))
+	_, err := c.update(ctx, transferID, string(result))
+	return err
 }
 
-func (c *Client) update(ctx context.Context, transferID protocol.TransferID, event string, details ...string) error {
+func (c *Client) update(ctx context.Context, transferID protocol.TransferID, event string, details ...string) (http.Header, error) {
 	path := append([]string{transfersPath, fmt.Sprintf("%x", transferID), event}, details...)
 	endpoint := c.agent.JoinPath(path...)
 	resp, err := c.request(ctx, http.MethodPut, endpoint)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("coordinator %s: HTTP %s", event, resp.Status)
+		return nil, fmt.Errorf("coordinator %s: HTTP %s", event, resp.Status)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 func (c *Client) request(ctx context.Context, method string, endpoint *url.URL) (*http.Response, error) {

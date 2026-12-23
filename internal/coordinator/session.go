@@ -46,15 +46,16 @@ const (
 
 // StatusReport is a snapshot of a transfer and its target agents.
 type StatusReport struct {
-	TransferID string         `json:"transfer_id"`
-	Group      netip.AddrPort `json:"group"`
-	Phase      Phase          `json:"phase"`
-	ProbesSent uint32         `json:"probes_sent"`
-	ProbeError string         `json:"probe_error,omitempty"`
-	Agents     []AgentStatus  `json:"agents"`
+	TransferID   string         `json:"transfer_id"`
+	Group        netip.AddrPort `json:"group"`
+	Phase        Phase          `json:"phase"`
+	ProbesSent   uint32         `json:"probes_sent"`
+	ProbeError   string         `json:"probe_error,omitempty"`
+	FallbackOnly bool           `json:"fallback_only,omitempty"`
+	Agents       []AgentStatus  `json:"agents"`
 }
 
-// Deadlines bounds the wait before and after the multicast pass.
+// Deadlines bounds preparation and result collection.
 type Deadlines struct {
 	Ready      time.Duration
 	Completion time.Duration
@@ -70,7 +71,7 @@ type Session struct {
 	byID       map[string]int
 	running    atomic.Bool
 	challenge  [16]byte
-	casting    chan struct{}
+	dispatched chan struct{}
 	firstJoin  chan struct{}
 	allReady   chan struct{}
 	allProbed  chan struct{}
@@ -81,6 +82,7 @@ type Session struct {
 	probeAttempts uint32
 	probesSent    uint32
 	probeError    string
+	fallbackOnly  bool
 	prepared      int
 	probed        int
 	finished      int
@@ -103,7 +105,7 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 		group:      manifest.Group,
 		agents:     make([]AgentStatus, 0, len(agents)),
 		byID:       byID,
-		casting:    make(chan struct{}),
+		dispatched: make(chan struct{}),
 		firstJoin:  make(chan struct{}),
 		allReady:   make(chan struct{}),
 		allProbed:  make(chan struct{}),
@@ -146,7 +148,7 @@ func (s *Session) Run(ctx context.Context, wait Deadlines, cast func(context.Con
 	return s.run(ctx, wait, nil, cast)
 }
 
-// RunWithProbes checks multicast reachability within the preparation deadline.
+// RunWithProbes casts only when a pending target confirms multicast reachability.
 // The probe and cast callbacks should send through the same multicast socket.
 func (s *Session) RunWithProbes(
 	ctx context.Context,
@@ -180,23 +182,30 @@ func (s *Session) run(
 		return err
 	}
 	s.mu.Lock()
-	close(s.casting)
 	allComplete := true
+	castBlob := probe == nil
 	for _, agent := range s.agents {
-		if agent.Result != Complete {
-			allComplete = false
-			break
-		}
+		allComplete = allComplete && agent.Result == Complete
+		castBlob = castBlob || (agent.Result == "" && agent.ProbeReceived)
 	}
 	if !allComplete {
-		s.phase = Casting
+		if castBlob {
+			s.phase = Casting
+		} else {
+			s.fallbackOnly = true
+			s.phase = Collecting
+		}
 	}
+	close(s.dispatched)
 	s.mu.Unlock()
 	if allComplete {
 		return nil
 	}
-	castErr := cast(ctx)
-	s.setPhase(Collecting)
+	var castErr error
+	if castBlob {
+		castErr = cast(ctx)
+		s.setPhase(Collecting)
+	}
 
 	if err := waitUntil(ctx, s.allDone, wait.Completion); err != nil {
 		return errors.Join(castErr, fmt.Errorf("wait for completion: %w", err))
@@ -223,12 +232,13 @@ func (s *Session) StatusReport() StatusReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return StatusReport{
-		TransferID: s.transferID,
-		Group:      s.group,
-		Phase:      s.phase,
-		ProbesSent: s.probesSent,
-		ProbeError: s.probeError,
-		Agents:     append([]AgentStatus{}, s.agents...),
+		TransferID:   s.transferID,
+		Group:        s.group,
+		Phase:        s.phase,
+		ProbesSent:   s.probesSent,
+		ProbeError:   s.probeError,
+		FallbackOnly: s.fallbackOnly,
+		Agents:       append([]AgentStatus{}, s.agents...),
 	}
 }
 
@@ -242,7 +252,7 @@ func (s *Session) markReady(index int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	select {
-	case <-s.casting:
+	case <-s.dispatched:
 		return
 	default:
 	}

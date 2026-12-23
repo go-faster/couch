@@ -10,11 +10,13 @@ import (
 )
 
 const (
-	agentsPath    = "/v1/agents/"
-	transfersPath = "transfers"
-	manifestPath  = "manifest"
-	readyPath     = "ready"
-	probePath     = "probe"
+	agentsPath       = "/v1/agents/"
+	transfersPath    = "transfers"
+	manifestPath     = "manifest"
+	readyPath        = "ready"
+	probePath        = "probe"
+	deliveryHeader   = "Couch-Delivery"
+	deliveryFallback = "fallback"
 )
 
 // Handler serves control requests and delegates blob requests to repair.
@@ -76,7 +78,11 @@ func (s *Session) prepare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.markReady(index)
 	select {
-	case <-s.casting:
+	case <-s.dispatched:
+		// The dispatch decision is finalized before the channel closes.
+		if s.fallbackOnly {
+			w.Header().Set(deliveryHeader, deliveryFallback)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case <-r.Context().Done():
 		return

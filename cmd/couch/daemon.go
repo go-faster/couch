@@ -24,8 +24,8 @@ func daemon(ctx context.Context, args []string) error {
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
 	var source imageSource
-	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait before casting each blob")
-	flags.DurationVar(&source.wait.Completion, "completion-timeout", 2*time.Minute, "time after casting each blob to collect results")
+	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per blob (0 selects fallback)")
+	flags.DurationVar(&source.wait.Completion, "completion-timeout", 2*time.Minute, "time to collect results after multicast or fallback starts")
 	source.sender.flags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err

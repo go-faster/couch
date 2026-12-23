@@ -22,19 +22,28 @@ func prepareMulticast(
 ) transfer.Datagrams {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan error, 1)
+	type preparation struct {
+		fallbackOnly bool
+		err          error
+	}
+	done := make(chan preparation, 1)
 	go func() {
-		err := control.Ready(ctx, id)
+		fallbackOnly, err := control.Ready(ctx, id)
 		_ = conn.SetReadDeadline(time.Now())
-		done <- err
+		done <- preparation{fallbackOnly: fallbackOnly, err: err}
 	}()
 
 	first, readErr := readPreparation(ctx, control, id, conn)
 	if len(first) > 0 || readErr != nil {
 		cancel()
 	}
-	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+	result := <-done
+	if err := result.err; err != nil && !errors.Is(err, context.Canceled) {
 		_, _ = fmt.Fprintf(os.Stderr, "report preparation: %v\n", err)
+	}
+	if result.fallbackOnly {
+		_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback for %x after multicast was skipped\n", id)
+		return nil
 	}
 	// The receipt goroutine has finished touching the socket.
 	_ = conn.SetReadDeadline(time.Time{})

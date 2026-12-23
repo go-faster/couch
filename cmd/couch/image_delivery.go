@@ -173,7 +173,7 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 			}
 			continue
 		}
-		if !cast {
+		if !cast && !session.control.StatusReport().FallbackOnly {
 			_, _ = fmt.Fprintf(os.Stderr, "all targets already have sha256:%x\n", m.Digest)
 		}
 	}

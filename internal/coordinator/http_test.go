@@ -35,10 +35,14 @@ func TestClientSession(t *testing.T) {
 		require.ErrorContains(t, unknown.Report(t.Context(), m.TransferID, Complete), "404")
 		stale := m.TransferID
 		stale[0] ^= 0xff
-		require.ErrorContains(t, alice.Ready(t.Context(), stale), "404")
+		_, err = alice.Ready(t.Context(), stale)
+		require.ErrorContains(t, err, "404")
 
 		joined := make(chan error, 1)
-		go func() { joined <- alice.Ready(t.Context(), m.TransferID) }()
+		go func() {
+			_, err := alice.Ready(t.Context(), m.TransferID)
+			joined <- err
+		}()
 		synctest.Wait()
 		require.Empty(t, joined)
 		require.True(t, s.Status()[0].Prepared)
@@ -48,7 +52,9 @@ func TestClientSession(t *testing.T) {
 				func(context.Context) error { return nil })
 		}()
 		require.NoError(t, <-joined)
-		require.NoError(t, bob.Ready(t.Context(), m.TransferID))
+		fallback, err := bob.Ready(t.Context(), m.TransferID)
+		require.NoError(t, err)
+		require.False(t, fallback)
 		require.NoError(t, alice.Report(t.Context(), m.TransferID, Complete))
 		require.NoError(t, alice.Report(t.Context(), m.TransferID, Complete))
 		require.ErrorContains(t, alice.Report(t.Context(), m.TransferID, Failed), "409")
