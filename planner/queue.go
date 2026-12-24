@@ -78,6 +78,7 @@ type Queue struct {
 	source   Source
 	subs     Subscriptions // Its mutex protects the entire queue.
 	work     map[Blob]*queuedBlob
+	stopping map[Blob]Fetch
 	sequence uint64
 	fetches  int
 	bytes    int64
@@ -163,7 +164,7 @@ func (q *Queue) Cancel(now time.Time, id string) Release {
 func (q *Queue) remove(now time.Time, id string, release *Release) {
 	for _, key := range q.subs.cancel(id) {
 		work := q.work[key]
-		q.stop(work, release)
+		q.stop(now, work, release)
 		if work.staged {
 			q.retain(now, work, release)
 		} else {
@@ -217,14 +218,27 @@ func (q *Queue) fail(now time.Time, work *queuedBlob, err error) {
 	}
 }
 
-func (q *Queue) stop(work *queuedBlob, release *Release) {
+func (q *Queue) stop(now time.Time, work *queuedBlob, release *Release) {
 	if work.fetch.ID == 0 {
 		return
 	}
 	release.Canceled = append(release.Canceled, work.fetch)
-	q.releaseFetch(work)
-	q.bytes -= work.desc.Size
+	if now.Before(work.fetch.ExpiresAt) {
+		// A dispatched acquisition may still be writing. Keep its slot
+		// and space until the owner acknowledges the stop or the lease ends.
+		q.stopping[work.desc.Blob] = work.fetch
+		work.fetch = Fetch{}
+	} else {
+		q.releaseFetch(work)
+		q.bytes -= work.desc.Size
+	}
 	work.resetRetry()
+}
+
+func (q *Queue) releaseStop(key Blob) {
+	q.fetches--
+	q.bytes -= q.stopping[key].Descriptor.Size
+	delete(q.stopping, key)
 }
 
 func (q *Queue) releaseFetch(work *queuedBlob) {

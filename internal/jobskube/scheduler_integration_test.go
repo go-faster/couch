@@ -151,6 +151,42 @@ func TestKubernetesSharedRecovery(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestKubernetesSharedCancellationRecovery(t *testing.T) {
+	j, _ := testJournal(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	s := sharedScheduler(t, j)
+	a, b := sharedJob(now, "A", "a"), sharedJob(now, "B", "b")
+	key := a.Blobs[0].Blob
+	obs := observation(now, key)
+	sender := obs.Domain.Nodes["sender"]
+	sender.Cached = []planner.Blob{key}
+	obs.Domain.Nodes["sender"] = sender
+	require.NoError(t, s.Subscribe(ctx, now, a))
+	require.NoError(t, s.Subscribe(ctx, now, b))
+	batch := reconcile(t, s, now, obs)
+	require.Len(t, batch.Preparing, 1)
+	first := batch.Preparing[0]
+	started, err := s.Start(ctx, now, first, sender.Cached)
+	require.NoError(t, err)
+	require.True(t, started)
+	_, stopped, err := s.Cancel(ctx, now, "A")
+	require.NoError(t, err)
+	require.Equal(t, []planner.Delivery{first}, stopped)
+
+	// Lose the stop response and restart before the node sees the command.
+	s = sharedScheduler(t, j)
+	batch = reconcile(t, s, now, obs)
+	require.Equal(t, []planner.Delivery{first}, batch.Stopped)
+	require.Empty(t, batch.Preparing)
+	obs.Finished = []planner.Delivery{first}
+	batch = reconcile(t, s, now, obs)
+	require.Len(t, batch.Preparing, 1)
+	require.Equal(t, []string{"b"}, batch.Preparing[0].Receivers)
+	require.Greater(t, batch.Preparing[0].Generation, first.Generation)
+	require.Empty(t, reconcile(t, s, now, obs).Preparing)
+}
+
 // Inject a competing resource-version update and then lose the successful
 // response. Both writes use the real API server and the same ConfigMap.
 type interruptedJournal struct {

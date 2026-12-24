@@ -60,17 +60,22 @@ func (s *Scheduler) load(state jobs.Checkpoint) (*planner.Scheduler, error) {
 
 // Checkpoint returns current claims for matching against node reports.
 func (s *Scheduler) Checkpoint(ctx context.Context) (planner.Checkpoint, error) {
+	claims, _, err := s.checkpoint(ctx)
+	return claims, err
+}
+
+func (s *Scheduler) checkpoint(ctx context.Context) (claims planner.Checkpoint, commit string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, err := s.journal.Load(ctx)
 	if err != nil {
-		return planner.Checkpoint{}, err
+		return planner.Checkpoint{}, "", err
 	}
 	p, err := s.load(state)
 	if err != nil {
-		return planner.Checkpoint{}, err
+		return planner.Checkpoint{}, "", err
 	}
-	return p.Checkpoint(), nil
+	return p.Checkpoint(), s.commit, nil
 }
 
 // update reconstructs a private candidate on each CAS retry. The caller only
@@ -140,7 +145,14 @@ func (s *Scheduler) Start(ctx context.Context, now time.Time, delivery planner.D
 		started, err = p.StartVerified(now, delivery, verified)
 		return err
 	})
-	return err == nil && started, err
+	if err != nil || !started {
+		return false, err
+	}
+	if !time.Now().Before(delivery.ExpiresAt) {
+		s.Notify()
+		return false, planner.ErrStaleDelivery
+	}
+	return true, nil
 }
 
 // MarkRegistered persists independent job registration progress.

@@ -155,3 +155,95 @@ func TestCheckpointValidation(t *testing.T) {
 	}
 	restore(t, s)
 }
+
+func TestCheckpointStopReservation(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"acknowledged", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newScheduler(t, queueConfig())
+			d := domain()
+			x := descriptor("x")
+			cache(d, "sender", x)
+			a, b := subscription("A", nodes[:1], x), subscription("B", nodes[1:2], x)
+			a.Deadline = now.Add(source().Lease)
+			require.NoError(t, s.Subscribe(now, a))
+			require.NoError(t, s.Subscribe(now, b))
+			first := prepareOne(t, schedule(t, s, now, d, x), nodes[:2]...)
+			started, err := s.Start(now, first)
+			require.NoError(t, err)
+			require.True(t, started)
+			_, stopped := s.Cancel(now, "A")
+			require.Equal(t, []planner.Delivery{first}, stopped)
+			// Crash before the stop reaches the sender.
+			s = restore(t, s)
+			require.True(t, s.Checkpoint().Deliveries[0].Stopping)
+			delete(d.Nodes, "vm01")
+			d.Channels["lan"] = planner.Channel{Distributor: "sender", Reachable: paths("vm02")}
+			batch := schedule(t, s, now, d, x)
+			require.Equal(t, []planner.Delivery{first}, batch.Stopped)
+			require.Empty(t, batch.Preparing)
+			require.Equal(t, first.ExpiresAt, batch.WakeAt)
+			_, err = s.Start(now, first)
+			require.ErrorIs(t, err, planner.ErrStaleDelivery)
+			at := now
+			if mode == "acknowledged" {
+				require.NoError(t, s.Finish(at, first))
+			} else {
+				at = first.ExpiresAt
+			}
+			second := prepareOne(t, schedule(t, s, at, d, x), "vm02")
+			require.Greater(t, second.Generation, first.Generation)
+			require.ErrorIs(t, s.Finish(at, first), planner.ErrStaleDelivery)
+		})
+	}
+}
+
+func TestCheckpointCanceledFetch(t *testing.T) {
+	t.Parallel()
+
+	cfg := queueConfig()
+	cfg.CoalesceWindow = 0
+	s := newScheduler(t, cfg)
+	x := descriptor("x")
+	d := domain()
+	require.NoError(t, s.Subscribe(now, subscription("A", nodes[:1], x)))
+	first := oneFetch(t, schedule(t, s, now, d, x).Batch, x)
+	release, _ := s.Cancel(now, "A")
+	require.Equal(t, []planner.Fetch{first}, release.Canceled)
+	s = restore(t, s)
+	require.NoError(t, s.Subscribe(now, subscription("B", nodes[1:2], x)))
+	batch := schedule(t, s, now, d, x)
+	require.Equal(t, []planner.Fetch{first}, batch.Canceled)
+	require.Empty(t, batch.Fetches)
+	require.Equal(t, first.ExpiresAt, batch.WakeAt)
+	s.AcknowledgeStop(first)
+	retry := oneFetch(t, schedule(t, s, now, d, x).Batch, x)
+	require.Greater(t, retry.ID, first.ID)
+	s.AcknowledgeStop(first)
+	require.Empty(t, schedule(t, s, now, d, x).Fetches)
+}
+
+func TestCheckpointReattachVerifiedCopy(t *testing.T) {
+	t.Parallel()
+
+	cfg := queueConfig()
+	cfg.CoalesceWindow = 0
+	s := newScheduler(t, cfg)
+	x := descriptor("x")
+	d := domain()
+	require.NoError(t, s.Subscribe(now, subscription("A", nodes[:1], x)))
+	fetch := oneFetch(t, schedule(t, s, now, d, x).Batch, x)
+	require.NoError(t, s.Complete(now, fetch, nil))
+	s.Cancel(now, "A")
+	s = restore(t, s)
+	at := now.Add(cfg.Retention)
+	require.NoError(t, s.Subscribe(at, subscription("B", nodes[1:2], x)))
+	cache(d, "sender", x)
+	batch := schedule(t, s, at, d, x)
+	prepareOne(t, batch, "vm02")
+	require.Empty(t, batch.Evicted)
+	claims := s.Checkpoint()
+	require.True(t, claims.Blobs[0].Staged)
+	require.Zero(t, claims.Blobs[0].RetainUntil)
+}

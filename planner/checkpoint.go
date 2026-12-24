@@ -10,13 +10,14 @@ import (
 // Checkpoint contains durable inputs and reservations. The receiver union,
 // capacity counters and lookup indexes are derived.
 type Checkpoint struct {
-	Config     QueueConfig
-	Source     Source
-	Ingress    Budget
-	Sequence   uint64
-	Jobs       []JobCheckpoint
-	Blobs      []BlobCheckpoint
-	Deliveries []DeliveryCheckpoint
+	Config          QueueConfig
+	Source          Source
+	Ingress         Budget
+	Sequence        uint64
+	Jobs            []JobCheckpoint
+	Blobs           []BlobCheckpoint
+	Deliveries      []DeliveryCheckpoint
+	StoppingFetches []Fetch `json:",omitempty"`
 }
 
 // JobCheckpoint preserves a job's independent registration progress.
@@ -43,6 +44,7 @@ type BlobCheckpoint struct {
 type DeliveryCheckpoint struct {
 	Delivery Delivery
 	Running  bool
+	Stopping bool `json:",omitempty"`
 }
 
 // Checkpoint returns a detached, deterministic copy of the scheduler state.
@@ -51,6 +53,7 @@ func (s *Scheduler) Checkpoint() Checkpoint {
 	q.subs.mu.RLock()
 	defer q.subs.mu.RUnlock()
 	state := Checkpoint{Config: q.config, Source: q.source, Ingress: s.ingress, Sequence: q.sequence}
+	state.StoppingFetches = q.pendingStops()
 	for _, id := range slices.Sorted(maps.Keys(q.subs.jobs)) {
 		sub := q.subs.jobs[id]
 		job := sub.job
@@ -81,7 +84,15 @@ func (s *Scheduler) Checkpoint() Checkpoint {
 	slices.SortFunc(state.Blobs, func(a, b BlobCheckpoint) int { return cmp.Compare(a.Order, b.Order) })
 	for _, id := range slices.Sorted(maps.Keys(s.active)) {
 		d := s.active[id]
-		state.Deliveries = append(state.Deliveries, DeliveryCheckpoint{Delivery: d.delivery.clone(), Running: d.running})
+		state.Deliveries = append(state.Deliveries, DeliveryCheckpoint{
+			Delivery: d.delivery.clone(), Running: d.running, Stopping: d.stopping,
+		})
 	}
 	return state
+}
+
+func (q *Queue) pendingStops() []Fetch {
+	stops := slices.Collect(maps.Values(q.stopping))
+	slices.SortFunc(stops, func(a, b Fetch) int { return cmp.Compare(a.ID, b.ID) })
+	return stops
 }

@@ -60,8 +60,11 @@ deadlines.
 Apply cancellations and evictions before new commands. Check `Start` with
 fresh source inventory before casting. Only the first successful transition
 returns true. After a lost command response, inspect the existing generation.
-An unresolved lease keeps its reservation until expiry. Reopen the journal
-after an unconfirmed write to recover the authoritative state.
+Canceled fetches and running casts retain their reservations until the node
+acknowledges the stop or the lease expires. Report those acknowledgments in
+`StoppedFetches` and `Finished`. The scheduler replays pending stops on
+restart. Reopen the journal after an unconfirmed write to recover the
+authoritative state.
 
 The integration tests accept a kubeconfig for a disposable cluster.
 

@@ -54,27 +54,44 @@ func RestoreScheduler(state Checkpoint) (*Scheduler, error) {
 			return nil, fmt.Errorf("missing queued blob %v", key)
 		}
 	}
+	for _, fetch := range state.StoppingFetches {
+		key := fetch.Descriptor.Blob
+		if !claim(fetch.ID) || fetch.Source != q.source || fetch.ExpiresAt.IsZero() ||
+			fetch.Descriptor.validate() != nil || q.stopping[key].ID != 0 ||
+			q.fetches >= q.config.MaxFetches || fetch.Descriptor.Size > q.config.MaxBytes-q.bytes {
+			return nil, errors.New("invalid stopping acquisition")
+		}
+		if work := q.work[key]; work != nil && (work.fetch.ID != 0 || work.staged || work.desc != fetch.Descriptor) {
+			return nil, errors.New("conflicting stopping acquisition")
+		}
+		q.stopping[key] = fetch
+		q.fetches++
+		q.bytes += fetch.Descriptor.Size
+	}
 	channels := make(map[string]bool)
 	receivers := make(map[demandKey]bool)
 	for _, item := range state.Deliveries {
 		d := item.Delivery
 		if !claim(d.Generation) || d.Channel == "" || channels[d.Channel] ||
 			d.Distributor != q.source.Owner || d.BitsPerSecond == 0 ||
-			len(d.Receivers) == 0 || !s.authorized(time.Time{}, d) {
+			len(d.Receivers) == 0 || !d.Blob.valid() || d.ExpiresAt.IsZero() ||
+			(item.Stopping && !item.Running) || (!item.Stopping && !s.authorized(time.Time{}, d)) {
 			return nil, fmt.Errorf("invalid delivery generation %d", d.Generation)
 		}
-		if q.work[d.Blob].fetch.ID != 0 {
+		if work := q.work[d.Blob]; work != nil && work.fetch.ID != 0 {
 			return nil, errors.New("delivery overlaps acquisition")
 		}
 		channels[d.Channel] = true
 		for _, id := range d.Receivers {
 			key := demandKey{blob: d.Blob, receiver: id}
-			if id == d.Distributor || receivers[key] {
+			if id == "" || id == d.Distributor || receivers[key] {
 				return nil, fmt.Errorf("invalid or duplicate receiver claim %q", id)
 			}
 			receivers[key] = true
 		}
-		s.active[d.Generation] = deliveryState{delivery: d.clone(), running: item.Running, recovered: true}
+		s.active[d.Generation] = deliveryState{
+			delivery: d.clone(), running: item.Running, stopping: item.Stopping, recovered: true,
+		}
 	}
 	return s, nil
 }

@@ -16,7 +16,7 @@ func (q *Queue) Schedule(now time.Time, nodes map[string]Node, sources []Blob) B
 	q.subs.mu.Lock()
 	defer q.subs.mu.Unlock()
 	tasks := q.subs.tasksAt(now, nodes)
-	return q.schedule(now, tasks, q.verified(now, tasks, sources))
+	return q.schedule(now, tasks, q.verified(now, tasks, sources), nil)
 }
 
 // Use the same availability snapshot for placement and acquisition. A retained
@@ -36,8 +36,16 @@ func (q *Queue) verified(now time.Time, tasks []BlobTask, sources []Blob) map[Bl
 	return available
 }
 
-func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified map[Blob]bool) Batch {
+func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified, blocked map[Blob]bool) Batch {
 	var batch Batch
+	for _, pending := range q.pendingStops() {
+		if !now.Before(pending.ExpiresAt) {
+			q.releaseStop(pending.Descriptor.Blob)
+			continue
+		}
+		batch.Canceled = append(batch.Canceled, pending)
+		batch.wake(pending.ExpiresAt)
+	}
 	// A persisted storage reservation is a hint until the owner confirms
 	// the bytes. Release missing copies before dispatching more work.
 	for key, work := range q.work {
@@ -68,7 +76,7 @@ func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified map[Blob]bool
 		key := task.Descriptor.Blob
 		work := q.work[key]
 		if len(task.Missing) == 0 {
-			q.stop(work, &batch.Release)
+			q.stop(now, work, &batch.Release)
 			work.resetRetry()
 			if work.staged {
 				q.retain(now, work, &batch.Release)
@@ -76,16 +84,19 @@ func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified map[Blob]bool
 			continue
 		}
 		if !work.retainUntil.IsZero() {
-			if !now.Before(work.retainUntil) {
+			if !now.Before(work.retainUntil) && !verified[key] {
 				q.evict(work, &batch.Release)
 			} else {
 				work.retainUntil = time.Time{}
 			}
 		}
 		if verified[key] {
-			q.stop(work, &batch.Release)
+			q.stop(now, work, &batch.Release)
 			work.resetRetry()
 			batch.Ready = append(batch.Ready, task)
+			continue
+		}
+		if blocked[key] || q.stopping[key].ID != 0 {
 			continue
 		}
 		if work.fetch.ID != 0 {
