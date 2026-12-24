@@ -28,16 +28,26 @@ func (d Delivery) satisfied(nodes map[string]Node) bool {
 }
 
 type deliveryState struct {
-	delivery Delivery
-	running  bool
+	delivery  Delivery
+	running   bool
+	recovered bool
 }
 
 // ErrStaleDelivery indicates a superseded, expired or mismatched reservation.
 var ErrStaleDelivery = errors.New("delivery is no longer active")
 
+// ErrUnverifiedDelivery means a recovered lease still owns its receivers,
+// but the current inventory cannot confirm its source or channel.
+var ErrUnverifiedDelivery = errors.New("cannot verify recovered delivery")
+
 // Start transitions a prepared delivery to running. Only the first caller
 // gets true and may start the cast.
 func (s *Scheduler) Start(now time.Time, d Delivery) (bool, error) {
+	return s.StartVerified(now, d, nil)
+}
+
+// StartVerified also accepts fresh source inventory for a recovered preparation.
+func (s *Scheduler) StartVerified(now time.Time, d Delivery, sources []Blob) (bool, error) {
 	s.queue.subs.mu.Lock()
 	defer s.queue.subs.mu.Unlock()
 	if !s.matches(now, d) {
@@ -46,6 +56,9 @@ func (s *Scheduler) Start(now time.Time, d Delivery) (bool, error) {
 	state := s.active[d.Generation]
 	if state.running {
 		return false, nil
+	}
+	if state.recovered && !slices.Contains(sources, d.Blob) {
+		return false, ErrUnverifiedDelivery
 	}
 	state.running = true
 	s.active[d.Generation] = state

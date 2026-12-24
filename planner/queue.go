@@ -66,6 +66,7 @@ type queuedBlob struct {
 	retryAt     time.Time
 	failed      error
 	staged      bool
+	recovered   bool
 	retainUntil time.Time
 }
 
@@ -183,7 +184,7 @@ func (q *Queue) Complete(now time.Time, fetch Fetch, err error) error {
 	q.subs.mu.Lock()
 	defer q.subs.mu.Unlock()
 	work := q.work[fetch.Descriptor.Blob]
-	if work == nil || work.fetch.ID == 0 || work.fetch != fetch ||
+	if work == nil || work.fetch.ID == 0 || !work.fetch.matches(fetch) ||
 		(!fetch.ExpiresAt.IsZero() && !now.Before(fetch.ExpiresAt)) {
 		return ErrStaleFetch
 	}
@@ -199,6 +200,11 @@ func (q *Queue) Complete(now time.Time, fetch Fetch, err error) error {
 		q.fail(now, work, err)
 	}
 	return nil
+}
+
+func (f Fetch) matches(other Fetch) bool {
+	return f.ID == other.ID && f.Source == other.Source && f.Descriptor == other.Descriptor &&
+		f.ExpiresAt.Equal(other.ExpiresAt)
 }
 
 func (q *Queue) fail(now time.Time, work *queuedBlob, err error) {

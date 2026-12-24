@@ -56,6 +56,9 @@ func (s *Service) enqueue(ctx context.Context, req Request, key string) (string,
 		// submitting client disconnects. UpdateJournal bounds this work.
 		s.journalMu.Lock()
 		err := UpdateJournal(context.WithoutCancel(ctx), s.journal, func(state *Checkpoint) error {
+			if state.Shared != nil {
+				return errors.New("journal belongs to a shared scheduler")
+			}
 			queued := 0
 			for _, persisted := range state.Jobs {
 				if key != "" && persisted.Key == key {

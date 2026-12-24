@@ -1,4 +1,4 @@
-// Package jobskube stores Couch's serial job journal in Kubernetes.
+// Package jobskube stores Couch's job and scheduler journals in Kubernetes.
 package jobskube
 
 import (
@@ -117,7 +117,7 @@ func encode(state jobs.Checkpoint) ([]byte, error) {
 		terminal := slices.IndexFunc(state.Jobs, func(r jobs.Record) bool {
 			return r.Status.Phase == jobs.Complete || r.Status.Phase == jobs.Failed
 		})
-		if terminal < 0 {
+		if terminal < 0 || state.Shared != nil {
 			return nil, errors.New("active Kubernetes job journal exceeds the ConfigMap data limit")
 		}
 		state.Jobs = slices.Delete(slices.Clone(state.Jobs), terminal, terminal+1)

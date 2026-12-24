@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/go-faster/couch/planner"
 )
 
 // ErrConflict means another writer changed the journal before the save.
@@ -17,11 +19,12 @@ type Journal interface {
 	Save(context.Context, Checkpoint) error
 }
 
-// Checkpoint is the durable state of one serial scheduling authority.
+// Checkpoint holds one scheduling authority, either serial jobs or shared work.
 type Checkpoint struct {
-	Version string   `json:"-"`
-	Commit  string   `json:"commit,omitempty"`
-	Jobs    []Record `json:"jobs"`
+	Version string              `json:"-"`
+	Commit  string              `json:"commit,omitempty"`
+	Jobs    []Record            `json:"jobs"`
+	Shared  *planner.Checkpoint `json:"shared,omitempty"`
 }
 
 // Record describes an admitted job and its current assignment, if any.
@@ -57,6 +60,9 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 	state, err := journal.Load(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("restore jobs: %w", err)
+	}
+	if state.Shared != nil {
+		return nil, errors.New("journal belongs to a shared scheduler")
 	}
 	keys := make(map[string]bool)
 	var active *job
@@ -119,6 +125,9 @@ func (s *Service) saveRecord(ctx context.Context, prior, next Record) error {
 	s.journalMu.Lock()
 	defer s.journalMu.Unlock()
 	return UpdateJournal(ctx, s.journal, func(state *Checkpoint) error {
+		if state.Shared != nil {
+			return errors.New("journal belongs to a shared scheduler")
+		}
 		var found bool
 		for i, record := range state.Jobs {
 			if record.Status.ID == prior.Status.ID {

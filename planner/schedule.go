@@ -29,7 +29,7 @@ func (q *Queue) verified(now time.Time, tasks []BlobTask, sources []Blob) map[Bl
 	for _, task := range tasks {
 		key := task.Descriptor.Blob
 		work := q.work[key]
-		if work.staged && (work.retainUntil.IsZero() || now.Before(work.retainUntil)) {
+		if work.staged && !work.recovered && (work.retainUntil.IsZero() || now.Before(work.retainUntil)) {
 			available[key] = true
 		}
 	}
@@ -38,6 +38,21 @@ func (q *Queue) verified(now time.Time, tasks []BlobTask, sources []Blob) map[Bl
 
 func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified map[Blob]bool) Batch {
 	var batch Batch
+	// A persisted storage reservation is a hint until the owner confirms
+	// the bytes. Release missing copies before dispatching more work.
+	for key, work := range q.work {
+		if work.recovered {
+			work.recovered = false
+			if !verified[key] {
+				q.bytes -= work.desc.Size
+				work.staged = false
+				work.retainUntil = time.Time{}
+				if q.subs.tasks[key] == nil {
+					delete(q.work, key)
+				}
+			}
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(q.subs.jobs)) {
 		deadline := q.subs.jobs[id].job.Deadline
 		if !now.Before(deadline) {

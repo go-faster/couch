@@ -36,6 +36,7 @@ type Subscription struct {
 
 type subscriber struct {
 	job        Subscription
+	submitted  time.Time
 	registered map[string]bool
 }
 
@@ -93,7 +94,7 @@ func (s *Subscriptions) subscribe(now time.Time, job Subscription) error {
 		s.jobs = make(map[string]*subscriber)
 		s.tasks = make(map[Blob]*task)
 	}
-	s.jobs[job.ID] = &subscriber{job: job, registered: make(map[string]bool)}
+	s.jobs[job.ID] = &subscriber{job: job, submitted: now.UTC(), registered: make(map[string]bool)}
 	for _, desc := range job.Blobs {
 		work := s.tasks[desc.Blob]
 		if work == nil {
@@ -128,14 +129,11 @@ func normalize(job Subscription) (Subscription, error) {
 		return cmp.Compare(a.Blob.Digest, b.Blob.Digest)
 	})
 	for i, desc := range job.Blobs {
-		if !desc.Blob.valid() || desc.Size < 0 || desc.Blob.Scope != job.Blobs[0].Blob.Scope {
+		if desc.Blob.Scope != job.Blobs[0].Blob.Scope {
 			return Subscription{}, fmt.Errorf("invalid or out-of-scope descriptor for blob %v", desc.Blob)
 		}
-		if err := digest.Digest(desc.Blob.Digest).Validate(); err != nil {
-			return Subscription{}, fmt.Errorf("invalid blob digest %q: %w", desc.Blob.Digest, err)
-		}
-		if _, _, err := mime.ParseMediaType(desc.MediaType); err != nil {
-			return Subscription{}, fmt.Errorf("invalid media type for blob %v: %w", desc.Blob, err)
+		if err := desc.validate(); err != nil {
+			return Subscription{}, err
 		}
 		if i > 0 && desc.Blob == job.Blobs[i-1].Blob && desc != job.Blobs[i-1] {
 			return Subscription{}, fmt.Errorf("conflicting descriptor for blob %v", desc.Blob)
@@ -143,6 +141,19 @@ func normalize(job Subscription) (Subscription, error) {
 	}
 	job.Blobs = slices.Compact(job.Blobs)
 	return job, nil
+}
+
+func (desc Descriptor) validate() error {
+	if !desc.Blob.valid() || desc.Size < 0 {
+		return fmt.Errorf("invalid descriptor for blob %v", desc.Blob)
+	}
+	if err := digest.Digest(desc.Blob.Digest).Validate(); err != nil {
+		return fmt.Errorf("invalid blob digest %q: %w", desc.Blob.Digest, err)
+	}
+	if _, _, err := mime.ParseMediaType(desc.MediaType); err != nil {
+		return fmt.Errorf("invalid media type for blob %v: %w", desc.Blob, err)
+	}
+	return nil
 }
 
 func sameSubscription(a, b Subscription) bool {
