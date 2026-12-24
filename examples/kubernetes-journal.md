@@ -15,12 +15,21 @@ still accesses its local containerd socket and serves agent control.
 
 The daemon persists the job before accepting it and persists the assignment
 before offering it to agents or casting. The ConfigMap resource version guards
-each update. If an assignment update fails, the daemon stops dispatching work.
+each update. After a lost write response, the daemon reads back the commit
+ID. If it cannot confirm the reservation, it stops dispatching work.
+
+Retry a lost submission response with the same `couch submit -idempotency-key`
+and identical arguments. The daemon returns the existing job URL while the
+job remains in the journal. Keys are scoped to the authenticated operator,
+or shared across callers when mTLS is disabled. A different request with the
+same key returns HTTP 409. Use 1–128 letters, digits, dots, underscores or
+hyphens. The CLI generates a key when omitted and reports it on failure.
 
 On restart, queued jobs resume in order. An interrupted assignment continues
 to reserve the distributor until its deadline. The daemon then retries once
 with fresh transfer IDs after checking that the blob sequence is unchanged.
-Registry jobs retry the pinned image reference. Agents can reuse content
+Registry jobs retry the pinned image reference. Agent offers include an
+attempt ID. A request using an old offer gets HTTP 410. Agents can reuse content
 already committed to containerd.
 
 The journal retains job outcomes, resolved images, and compact attempt

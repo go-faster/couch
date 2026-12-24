@@ -71,6 +71,15 @@ func OperatorAllowed(ctx context.Context) bool {
 	return !verified || id.role == operator
 }
 
+// OperatorID returns the verified operator identity, if present.
+func OperatorID(ctx context.Context) string {
+	id, _ := ctx.Value(identityKey{}).(identity)
+	if id.role == operator {
+		return id.id
+	}
+	return ""
+}
+
 // AgentAllowed checks the receiver identity when authentication is enabled.
 func AgentAllowed(ctx context.Context, targets ...string) bool {
 	id, verified := ctx.Value(identityKey{}).(identity)

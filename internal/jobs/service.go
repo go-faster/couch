@@ -67,6 +67,7 @@ func (d *Delivery) channelProbe() *coordinator.StatusReport {
 }
 
 type job struct {
+	key      string
 	status   Status
 	record   Record
 	attempt  string
@@ -79,10 +80,11 @@ type job struct {
 
 // Service runs queued image jobs serially and retains recent terminal status.
 type Service struct {
-	prepare func(context.Context, Request) (*Delivery, error)
-	timeout time.Duration
-	queue   chan *job
-	journal Journal
+	prepare   func(context.Context, Request) (*Delivery, error)
+	timeout   time.Duration
+	queue     chan *job
+	journal   Journal
+	journalMu sync.Mutex
 
 	mu      sync.Mutex
 	started bool
@@ -100,27 +102,6 @@ func New(timeout time.Duration, prepare func(context.Context, Request) (*Deliver
 		jobs:    make(map[string]*job),
 		history: make([]string, 0, historyLimit),
 	}
-}
-
-func (s *Service) enqueue(ctx context.Context, req Request) (string, error) {
-	id := rand.Text()
-	entry := &job{
-		status:   Status{ID: id, Phase: Queued, Request: req},
-		prepared: make(chan struct{}),
-		parent:   trace.SpanContextFromContext(ctx),
-	}
-	entry.record = Record{Status: entry.status}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.queue) >= queueCapacity {
-		return "", errQueueFull
-	}
-	if err := s.admit(ctx, entry.record); err != nil {
-		return "", err
-	}
-	s.queue <- entry
-	s.jobs[id] = entry
-	return id, nil
 }
 
 // Run processes jobs until ctx is canceled.
@@ -187,6 +168,12 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 
 	delivery, err := s.prepare(context.WithValue(ctx, accountingKey{}, account), request)
 	account.preparation.Store(int64(time.Since(account.start)))
+	if parent.Err() != nil {
+		if delivery != nil {
+			return errors.Join(parent.Err(), delivery.Close())
+		}
+		return parent.Err()
+	}
 	if err != nil {
 		return s.finishPreparation(parent, entry, err)
 	}
@@ -230,6 +217,9 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 	stopCheckpointing()
 	cancel()
 	jobErr = errors.Join(jobErr, delivery.Close())
+	if parent.Err() != nil {
+		return parent.Err()
+	}
 	return s.finish(parent, entry, delivery.Reports(), jobErr)
 }
 
