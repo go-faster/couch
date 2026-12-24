@@ -85,6 +85,13 @@ inventory and tracks runtime registration for each job independently.
 The [three-image test](planner/subscriptions_test.go) turns nine layer
 references into five tasks and feeds them to the planner.
 
+The [staging queue](planner/queue.go) shares one fetch per scoped blob.
+Urgent jobs can skip coalescing. After a configurable wait, older blobs
+take precedence in FIFO order. The caller drives `Schedule` with verified
+inventory, applies releases before starting fetches, and reports verified
+staging results through `Complete`. [Queue tests](planner/queue_test.go)
+use a virtual clock to exercise retries, expiry, and staging pressure.
+
 The standalone [blob planner](planner/) computes deterministic assignments
 from verified caches, observed paths, and bandwidth, slot, and channel
 budgets. Its tests model overlapping coverage and distributor failure and

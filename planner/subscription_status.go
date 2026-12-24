@@ -13,6 +13,7 @@ type BlobTask struct {
 	FirstSeen   time.Time
 	Subscribers []string
 	Missing     []ReceiverDemand
+	Urgent      bool
 }
 
 // ReceiverDemand combines live requests for a single receiver and blob.
@@ -40,6 +41,10 @@ func (t BlobTask) Demands(wireBytes uint64) []Demand {
 func (s *Subscriptions) Tasks(now time.Time, nodes map[string]Node) []BlobTask {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.tasksAt(now, nodes)
+}
+
+func (s *Subscriptions) tasksAt(now time.Time, nodes map[string]Node) []BlobTask {
 	var tasks []BlobTask
 	for key, work := range s.tasks {
 		task := BlobTask{Descriptor: work.descriptor, FirstSeen: work.firstSeen}
@@ -54,6 +59,7 @@ func (s *Subscriptions) Tasks(now time.Time, nodes map[string]Node) []BlobTask {
 				if slices.Contains(nodes[receiver].Cached, key) {
 					continue
 				}
+				task.Urgent = task.Urgent || job.Urgent
 				need, exists := missing[receiver]
 				if !exists {
 					need = ReceiverDemand{Receiver: receiver, Priority: job.Priority, Deadline: job.Deadline}
@@ -85,6 +91,7 @@ func (s *Subscriptions) Tasks(now time.Time, nodes map[string]Node) []BlobTask {
 // JobStatus describes independent completion against a verified inventory.
 type JobStatus struct {
 	Priority  int
+	Urgent    bool
 	Deadline  time.Time
 	Receivers []ReceiverStatus
 	Required  int
@@ -107,7 +114,7 @@ func (s *Subscriptions) Status(id string, nodes map[string]Node) (JobStatus, boo
 	if sub == nil {
 		return JobStatus{}, false
 	}
-	status := JobStatus{Priority: sub.job.Priority, Deadline: sub.job.Deadline, Required: sub.job.MinComplete}
+	status := JobStatus{Priority: sub.job.Priority, Urgent: sub.job.Urgent, Deadline: sub.job.Deadline, Required: sub.job.MinComplete}
 	complete := 0
 	for _, receiver := range sub.job.Receivers {
 		target := ReceiverStatus{Receiver: receiver, Registered: sub.registered[receiver]}

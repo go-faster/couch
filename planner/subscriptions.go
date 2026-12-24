@@ -28,6 +28,7 @@ type Subscription struct {
 	Receivers           []string
 	Blobs               []Descriptor
 	Priority            int
+	Urgent              bool
 	Deadline            time.Time
 	MinComplete         int
 	RequireRegistration bool
@@ -61,6 +62,10 @@ func (s *Subscriptions) Subscribe(now time.Time, job Subscription) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.subscribe(now, job)
+}
+
+func (s *Subscriptions) subscribe(now time.Time, job Subscription) error {
 	if old := s.jobs[job.ID]; old != nil {
 		if sameSubscription(old.job, job) {
 			return nil
@@ -132,7 +137,7 @@ func normalize(job Subscription) (Subscription, error) {
 }
 
 func sameSubscription(a, b Subscription) bool {
-	return a.Priority == b.Priority && a.Deadline.Equal(b.Deadline) &&
+	return a.Priority == b.Priority && a.Urgent == b.Urgent && a.Deadline.Equal(b.Deadline) &&
 		a.MinComplete == b.MinComplete && a.RequireRegistration == b.RequireRegistration &&
 		slices.Equal(a.Receivers, b.Receivers) && slices.Equal(a.Blobs, b.Blobs)
 }
@@ -142,6 +147,10 @@ func sameSubscription(a, b Subscription) bool {
 func (s *Subscriptions) Cancel(id string) []Blob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.cancel(id)
+}
+
+func (s *Subscriptions) cancel(id string) []Blob {
 	sub := s.jobs[id]
 	if sub == nil {
 		return nil
