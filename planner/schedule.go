@@ -15,6 +15,28 @@ import (
 func (q *Queue) Schedule(now time.Time, nodes map[string]Node, sources []Blob) Batch {
 	q.subs.mu.Lock()
 	defer q.subs.mu.Unlock()
+	tasks := q.subs.tasksAt(now, nodes)
+	return q.schedule(now, tasks, q.verified(now, tasks, sources))
+}
+
+// Use the same availability snapshot for placement and acquisition. A retained
+// copy can be reattached only before its retention deadline.
+func (q *Queue) verified(now time.Time, tasks []BlobTask, sources []Blob) map[Blob]bool {
+	available := make(map[Blob]bool, len(sources))
+	for _, key := range sources {
+		available[key] = true
+	}
+	for _, task := range tasks {
+		key := task.Descriptor.Blob
+		work := q.work[key]
+		if work.staged && (work.retainUntil.IsZero() || now.Before(work.retainUntil)) {
+			available[key] = true
+		}
+	}
+	return available
+}
+
+func (q *Queue) schedule(now time.Time, tasks []BlobTask, verified map[Blob]bool) Batch {
 	var batch Batch
 	for _, id := range slices.Sorted(maps.Keys(q.subs.jobs)) {
 		deadline := q.subs.jobs[id].job.Deadline
@@ -26,12 +48,8 @@ func (q *Queue) Schedule(now time.Time, nodes map[string]Node, sources []Blob) B
 		}
 	}
 
-	available := make(map[Blob]bool, len(sources))
-	for _, key := range sources {
-		available[key] = true
-	}
 	var pending []candidate
-	for _, task := range q.subs.tasksAt(now, nodes) {
+	for _, task := range tasks {
 		key := task.Descriptor.Blob
 		work := q.work[key]
 		if len(task.Missing) == 0 {
@@ -49,14 +67,20 @@ func (q *Queue) Schedule(now time.Time, nodes map[string]Node, sources []Blob) B
 				work.retainUntil = time.Time{}
 			}
 		}
-		if work.staged || available[key] {
+		if verified[key] {
 			q.stop(work, &batch.Release)
 			work.resetRetry()
 			batch.Ready = append(batch.Ready, task)
 			continue
 		}
-		if work.fetchID != 0 {
-			continue
+		if work.fetch.ID != 0 {
+			expiry := work.fetch.ExpiresAt
+			if expiry.IsZero() || now.Before(expiry) {
+				batch.wake(expiry)
+				continue
+			}
+			batch.Canceled = append(batch.Canceled, work.fetch)
+			q.fail(expiry, work, errFetchExpired)
 		}
 		if work.desc.Size > q.config.MaxBytes {
 			batch.Failed = append(batch.Failed, FetchFailure{Task: task, Err: errBlobTooLarge})
@@ -71,16 +95,16 @@ func (q *Queue) Schedule(now time.Time, nodes map[string]Node, sources []Blob) B
 			batch.wake(c.eligibleAt)
 			continue
 		}
-		if !c.aged {
-			batch.wake(task.FirstSeen.Add(q.config.MaxWait))
-		}
 		pending = append(pending, c)
 	}
 	q.dispatch(now, pending, &batch)
 	return batch
 }
 
-var errBlobTooLarge = errors.New("blob exceeds the staging byte budget")
+var (
+	errBlobTooLarge = errors.New("blob exceeds the staging byte budget")
+	errFetchExpired = errors.New("acquisition lease expired")
+)
 
 func (work *queuedBlob) resetRetry() {
 	work.attempts = 0
@@ -89,7 +113,7 @@ func (work *queuedBlob) resetRetry() {
 }
 
 func (b *Batch) wake(at time.Time) {
-	if b.WakeAt.IsZero() || at.Before(b.WakeAt) {
+	if !at.IsZero() && (b.WakeAt.IsZero() || at.Before(b.WakeAt)) {
 		b.WakeAt = at
 	}
 }
@@ -100,6 +124,7 @@ type candidate struct {
 	deadline   time.Time
 	urgent     bool
 	aged       bool
+	ageAt      time.Time
 	eligibleAt time.Time
 }
 
@@ -107,7 +132,7 @@ func (q *Queue) candidate(now time.Time, task BlobTask, work *queuedBlob) candid
 	ageAt := task.FirstSeen.Add(q.config.MaxWait)
 	c := candidate{
 		work: work, priority: task.Missing[0].Priority, deadline: task.Missing[0].Deadline,
-		urgent: task.Urgent, aged: !now.Before(ageAt),
+		urgent: task.Urgent, aged: !now.Before(ageAt), ageAt: ageAt,
 	}
 	for _, need := range task.Missing[1:] {
 		c.priority = max(c.priority, need.Priority)
@@ -172,6 +197,7 @@ func (q *Queue) dispatch(now time.Time, pending []candidate, batch *Batch) {
 	}
 	for _, c := range pending {
 		if q.fetches == q.config.MaxFetches {
+			// A full fetch pool cannot dispatch until a slot is freed.
 			break
 		}
 		size := c.work.desc.Size
@@ -180,6 +206,7 @@ func (q *Queue) dispatch(now time.Time, pending []candidate, batch *Batch) {
 			if c.aged {
 				break
 			}
+			batch.wake(c.ageAt)
 			continue
 		}
 		for size > q.config.MaxBytes-q.bytes {
@@ -188,11 +215,16 @@ func (q *Queue) dispatch(now time.Time, pending []candidate, batch *Batch) {
 		}
 		available -= size
 		q.sequence++
-		c.work.fetchID = q.sequence
+		fetch := Fetch{ID: q.sequence, Descriptor: c.work.desc, Source: q.source}
+		if q.source.Lease > 0 {
+			fetch.ExpiresAt = now.Add(q.source.Lease)
+			batch.wake(fetch.ExpiresAt)
+		}
+		c.work.fetch = fetch
 		c.work.attempts++
 		q.fetches++
 		q.bytes += size
-		batch.Fetches = append(batch.Fetches, Fetch{ID: q.sequence, Descriptor: c.work.desc})
+		batch.Fetches = append(batch.Fetches, fetch)
 	}
 	if len(retained) > 0 {
 		batch.wake(retained[0].retainUntil)

@@ -25,10 +25,14 @@ var ErrQueueFull = errors.New("shared blob queue is full")
 // ErrStaleFetch indicates a completion for a canceled or superseded fetch.
 var ErrStaleFetch = errors.New("fetch is no longer active")
 
-// Fetch identifies a single local staging reservation.
+// Fetch identifies a staging reservation. ID is its generation. The scheduler
+// also assigns a source, ingress rate and lease. A standalone queue leaves
+// these fields zero.
 type Fetch struct {
 	ID         uint64
 	Descriptor Descriptor
+	Source     Source
+	ExpiresAt  time.Time
 }
 
 // Release reports work the caller can stop or evict.
@@ -57,7 +61,7 @@ type FetchFailure struct {
 type queuedBlob struct {
 	desc        Descriptor
 	order       uint64
-	fetchID     uint64
+	fetch       Fetch
 	attempts    int
 	retryAt     time.Time
 	failed      error
@@ -70,6 +74,7 @@ type queuedBlob struct {
 // executes the returned work. Schedule at each WakeAt to process timers.
 type Queue struct {
 	config   QueueConfig
+	source   Source
 	subs     Subscriptions // Its mutex protects the entire queue.
 	work     map[Blob]*queuedBlob
 	sequence uint64
@@ -178,34 +183,47 @@ func (q *Queue) Complete(now time.Time, fetch Fetch, err error) error {
 	q.subs.mu.Lock()
 	defer q.subs.mu.Unlock()
 	work := q.work[fetch.Descriptor.Blob]
-	if work == nil || work.fetchID == 0 || work.fetchID != fetch.ID || work.desc != fetch.Descriptor {
+	if work == nil || work.fetch.ID == 0 || work.fetch != fetch ||
+		(!fetch.ExpiresAt.IsZero() && !now.Before(fetch.ExpiresAt)) {
 		return ErrStaleFetch
 	}
-	work.fetchID = 0
-	q.fetches--
+	task := q.subs.tasks[fetch.Descriptor.Blob]
+	if !q.subs.live(now, task) {
+		return ErrStaleFetch
+	}
 	if err == nil {
+		q.releaseFetch(work)
 		work.staged = true
 		work.resetRetry()
-		return nil
+	} else {
+		q.fail(now, work, err)
 	}
+	return nil
+}
+
+func (q *Queue) fail(now time.Time, work *queuedBlob, err error) {
+	q.releaseFetch(work)
 	q.bytes -= work.desc.Size
 	if work.attempts > q.config.MaxRetries {
 		work.failed = err
 	} else {
 		work.retryAt = now.Add(q.config.RetryDelay)
 	}
-	return nil
 }
 
 func (q *Queue) stop(work *queuedBlob, release *Release) {
-	if work.fetchID == 0 {
+	if work.fetch.ID == 0 {
 		return
 	}
-	release.Canceled = append(release.Canceled, Fetch{ID: work.fetchID, Descriptor: work.desc})
+	release.Canceled = append(release.Canceled, work.fetch)
+	q.releaseFetch(work)
 	q.bytes -= work.desc.Size
-	q.fetches--
-	work.fetchID = 0
 	work.resetRetry()
+}
+
+func (q *Queue) releaseFetch(work *queuedBlob) {
+	q.fetches--
+	work.fetch = Fetch{}
 }
 
 func (q *Queue) retain(now time.Time, work *queuedBlob, release *Release) {
