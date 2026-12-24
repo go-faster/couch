@@ -31,6 +31,7 @@ type AgentStatus struct {
 	Prepared      bool   `json:"prepared"`
 	ProbeReceived bool   `json:"probe_received"`
 	Result        Result `json:"result,omitempty"`
+	FallbackBytes uint64 `json:"fallback_bytes,omitempty"`
 }
 
 // Phase is the current stage of a transfer.
@@ -53,7 +54,10 @@ type StatusReport struct {
 	ProbeError     string         `json:"probe_error,omitempty"`
 	FallbackOnly   bool           `json:"fallback_only,omitempty"`
 	MulticastBytes uint64         `json:"multicast_bytes,omitempty"`
+	DataBytes      uint64         `json:"multicast_data_bytes,omitempty"`
+	ParityBytes    uint64         `json:"multicast_parity_bytes,omitempty"`
 	FallbackBytes  uint64         `json:"fallback_bytes,omitempty"`
+	Timing         Timing         `json:"timing,omitzero"`
 	Agents         []AgentStatus  `json:"agents"`
 }
 
@@ -65,31 +69,36 @@ type Deadlines struct {
 
 // Session coordinates one transfer to a fixed set of agents.
 type Session struct {
-	manifest       []byte
-	id             protocol.TransferID
-	transferID     string
-	group          netip.AddrPort
-	agents         []AgentStatus
-	byID           map[string]int
-	running        atomic.Bool
-	challenge      [16]byte
-	dispatched     chan struct{}
-	firstJoin      chan struct{}
-	allReady       chan struct{}
-	allProbed      chan struct{}
-	allDone        chan struct{}
-	multicastBytes atomic.Uint64
-	fallbackBytes  atomic.Uint64
+	manifest    []byte
+	id          protocol.TransferID
+	transferID  string
+	group       netip.AddrPort
+	agents      []AgentStatus
+	byID        map[string]int
+	running     atomic.Bool
+	challenge   [16]byte
+	dispatched  chan struct{}
+	firstJoin   chan struct{}
+	allReady    chan struct{}
+	allProbed   chan struct{}
+	allDone     chan struct{}
+	dataBytes   atomic.Uint64
+	parityBytes atomic.Uint64
 
-	mu            sync.Mutex
-	phase         Phase
-	probeAttempts uint32
-	probesSent    uint32
-	probeError    string
-	fallbackOnly  bool
-	prepared      int
-	probed        int
-	finished      int
+	mu             sync.Mutex
+	phase          Phase
+	phaseSince     time.Time
+	timing         Timing
+	probeAttempts  uint32
+	probesSent     uint32
+	probeError     string
+	fallbackOnly   bool
+	prepared       int
+	probed         int
+	finished       int
+	fallbackBytes  uint64
+	fallbackActive int
+	fallbackSince  time.Time
 }
 
 // NewSession registers the targets and serializes the transfer manifest.
@@ -194,10 +203,10 @@ func (s *Session) run(
 	}
 	if !allComplete {
 		if castBlob {
-			s.phase = Casting
+			s.transition(Casting, time.Now())
 		} else {
 			s.fallbackOnly = true
-			s.phase = Collecting
+			s.transition(Collecting, time.Now())
 		}
 	}
 	close(s.dispatched)
@@ -231,15 +240,29 @@ func (s *Session) Status() []AgentStatus {
 	return s.StatusReport().Agents
 }
 
-// RecordMulticastBytes adds bulk UDP payload bytes, including Couch headers and parity.
-func (s *Session) RecordMulticastBytes(size uint64) {
-	s.multicastBytes.Add(size)
+// RecordMulticastBytes adds a datagram's UDP payload bytes, including its Couch header.
+func (s *Session) RecordMulticastBytes(size uint64, parity bool) {
+	if parity {
+		s.parityBytes.Add(size)
+	} else {
+		s.dataBytes.Add(size)
+	}
+}
+
+func (s *Session) recordFallback(size uint64, agent string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fallbackBytes += size
+	if index, ok := s.byID[agent]; ok {
+		s.agents[index].FallbackBytes += size
+	}
 }
 
 // StatusReport returns a copy of the current status in registration order.
 func (s *Session) StatusReport() StatusReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	data, parity := s.dataBytes.Load(), s.parityBytes.Load()
 	return StatusReport{
 		TransferID:     s.transferID,
 		Group:          s.group,
@@ -247,8 +270,11 @@ func (s *Session) StatusReport() StatusReport {
 		ProbesSent:     s.probesSent,
 		ProbeError:     s.probeError,
 		FallbackOnly:   s.fallbackOnly,
-		MulticastBytes: s.multicastBytes.Load(),
-		FallbackBytes:  s.fallbackBytes.Load(),
+		MulticastBytes: data + parity,
+		DataBytes:      data,
+		ParityBytes:    parity,
+		FallbackBytes:  s.fallbackBytes,
+		Timing:         s.timingAt(time.Now()),
 		Agents:         append([]AgentStatus{}, s.agents...),
 	}
 }
@@ -256,7 +282,7 @@ func (s *Session) StatusReport() StatusReport {
 func (s *Session) setPhase(phase Phase) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.phase = phase
+	s.transition(phase, time.Now())
 }
 
 func (s *Session) markReady(index int) {

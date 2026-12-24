@@ -33,6 +33,7 @@ func TestJobsRunInOrder(t *testing.T) {
 		var started, released []string
 		service := New(time.Minute, func(ctx context.Context, req Request) (*Delivery, error) {
 			if req.Image == "broken" {
+				RecordOriginBytes(ctx, 32)
 				return nil, errors.New("source image missing")
 			}
 			return &Delivery{
@@ -84,6 +85,10 @@ func TestJobsRunInOrder(t *testing.T) {
 		failure := getTestJob(t, handler, broken)
 		require.Equal(t, Failed, failure.Phase)
 		require.Equal(t, "source image missing", failure.Error)
+		require.Len(t, failure.Attempts, 1)
+		require.NotEmpty(t, failure.Attempts[0].ID)
+		require.Equal(t, Failed, failure.Attempts[0].Phase)
+		require.EqualValues(t, 32, failure.Attempts[0].OriginBytes)
 		require.Equal(t, Complete, getTestJob(t, handler, last).Phase)
 
 		proxy = httptest.NewRecorder()

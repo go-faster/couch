@@ -23,10 +23,12 @@ with fresh transfer IDs after checking that the blob sequence is unchanged.
 Registry jobs retry the pinned image reference. Agents can reuse content
 already committed to containerd.
 
-The journal retains coarse job status, including outcomes and resolved
-images. Detailed probe and transfer reports are kept in the running daemon.
-The ConfigMap stores job and assignment metadata. Configure credentials
-separately on the daemon and agents.
+The journal retains job outcomes, resolved images, and compact attempt
+accounting. The daemon saves the counters at assignment time, periodically
+in the background, and at completion. An interrupted attempt shows its last checkpoint. The retry
+has its own attempt ID and counters. Detailed receiver and transfer reports
+stay in the running daemon. Configure credentials separately on the daemon
+and agents.
 
 The backend integration test accepts a kubeconfig for a disposable cluster.
 

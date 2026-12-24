@@ -54,6 +54,7 @@ func TestJournalWaitsForReservationExpiry(t *testing.T) {
 			ID: "previous", RateMiB: 10, ExpiresAt: time.Now().Add(time.Minute),
 			Blobs: plannedDelivery("old", nil).Blobs,
 		}
+		record.Status.Attempts = []AttemptReport{{ID: "previous", Phase: Running, OriginBytes: 27}}
 		journal := &testJournal{state: Checkpoint{Jobs: []Record{record}}}
 		started := make(chan time.Time, 1)
 		service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
@@ -77,6 +78,9 @@ func TestJournalWaitsForReservationExpiry(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, Complete, state.Jobs[0].Status.Phase)
 		require.Equal(t, 2, state.Jobs[0].Runs)
+		require.Len(t, state.Jobs[0].Status.Attempts, 2)
+		require.Equal(t, AttemptReport{ID: "previous", Phase: Interrupted, OriginBytes: 27}, state.Jobs[0].Status.Attempts[0])
+		require.Equal(t, Complete, state.Jobs[0].Status.Attempts[1].Phase)
 		cancel()
 		require.NoError(t, <-done)
 	})

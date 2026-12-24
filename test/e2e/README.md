@@ -24,9 +24,12 @@ The test starts the same image digest on both receivers in each scenario.
 | Restart | A killed daemon recovers the pinned job through Kubernetes with one new attempt and fresh transfer IDs |
 
 Each scenario prints elapsed seconds, successful registry GET response bytes,
-bulk UDP payload bytes, and HTTP fallback body bytes. The UDP count includes
-Couch headers and parity. Elapsed time includes container startup. After a
-restart, the distributor counters cover the recovered attempt.
+bulk UDP payload bytes, and HTTP fallback body bytes. For Couch jobs the
+output also includes attempt IDs, origin bytes, data and parity bytes, and
+phase timings. The lab checks origin accounting against registry access logs
+and HTTP bytes against the reports for individual receivers. Elapsed time
+includes container startup. After a restart, the attempt reports distinguish
+checkpointed bytes from bytes on the recovered attempt.
 
 These measurements characterize a software bridge on one host. The
 [physical multicast benchmark](https://github.com/go-faster/couch/issues/9)

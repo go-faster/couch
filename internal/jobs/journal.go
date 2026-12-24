@@ -80,6 +80,9 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 				record.Runs < 1 || record.Runs > maxRuns {
 				return nil, fmt.Errorf("invalid running assignment for job %s", status.ID)
 			}
+			attempts := interruptedAttempt(status.Attempts, record.Attempt.ID)
+			entry.status.Attempts = attempts
+			entry.record.Status.Attempts = attempts
 			active = entry
 		case Complete, Failed:
 			close(entry.prepared)
@@ -187,14 +190,14 @@ func pruneHistory(state *Checkpoint) {
 	})
 }
 
-func (s *Service) completeRecord(ctx context.Context, entry *job, jobErr error) error {
+func (s *Service) completeRecord(ctx context.Context, entry *job, phase Phase, attempts []AttemptReport, jobErr error) error {
 	if s.journal == nil {
 		return nil
 	}
 	next := entry.record
-	next.Status.Phase = Complete
+	next.Status.Phase = phase
+	next.Status.Attempts = attempts
 	if jobErr != nil {
-		next.Status.Phase = Failed
 		next.Status.Error = jobErr.Error()
 		if len(next.Status.Error) > 1024 {
 			next.Status.Error = next.Status.Error[:1024]

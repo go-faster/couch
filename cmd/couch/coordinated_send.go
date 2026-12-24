@@ -77,9 +77,7 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 		if limiter == nil {
 			limiter = o.newLimiter()
 		}
-		sent, err := o.send(ctx, conn, s.manifest, src, limiter)
-		s.session.RecordMulticastBytes(sent)
-		return err
+		return o.send(ctx, conn, s.manifest, src, limiter, s.session.RecordMulticastBytes)
 	})
 	if report := s.session.StatusReport(); report.FallbackOnly {
 		_, _ = fmt.Fprintf(os.Stderr, "skipped multicast for %s, using HTTP fallback\n", report.TransferID)

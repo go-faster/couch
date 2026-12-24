@@ -36,6 +36,7 @@ type Status struct {
 	Request       Request                    `json:"request"`
 	ResolvedImage string                     `json:"resolved_image,omitempty"`
 	Transfers     []coordinator.StatusReport `json:"transfers,omitempty"`
+	Attempts      []AttemptReport            `json:"attempts,omitempty"`
 	Error         string                     `json:"error,omitempty"`
 }
 
@@ -57,6 +58,7 @@ type job struct {
 	prepared chan struct{}
 	delivery *Delivery
 	ctx      context.Context
+	account  *attemptAccounting
 }
 
 // Service runs queued image jobs serially and retains recent terminal status.
@@ -142,11 +144,14 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 	}
 	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
+	account := &attemptAccounting{id: rand.Text(), start: time.Now()}
 	s.mu.Lock()
 	entry.status.Phase = Preparing
+	entry.account = account
 	s.mu.Unlock()
 
-	delivery, err := s.prepare(ctx, request)
+	delivery, err := s.prepare(context.WithValue(ctx, accountingKey{}, account), request)
+	account.preparation.Store(int64(time.Since(account.start)))
 	if err != nil {
 		return s.finishPreparation(parent, entry, err)
 	}
@@ -154,7 +159,7 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 		err := errors.Join(errors.New("image content changed since the previous assignment"), delivery.Close())
 		return s.finishPreparation(parent, entry, err)
 	}
-	attempt := rand.Text()
+	attempt := account.id
 	if s.journal != nil {
 		if len(delivery.Blobs) == 0 || delivery.RateMiB <= 0 {
 			err := errors.Join(errors.New("delivery did not provide a durable assignment"), delivery.Close())
@@ -164,6 +169,7 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 		next := entry.record
 		next.Status.Phase = Running
 		next.Status.ResolvedImage = delivery.ResolvedImage
+		next.Status.Attempts = withAttempt(next.Status.Attempts, account.report(Running, nil))
 		next.Attempt = &Assignment{ID: attempt, ExpiresAt: expires, RateMiB: delivery.RateMiB, Blobs: delivery.Blobs}
 		next.Runs++
 		if err := s.saveRecord(ctx, entry.record, next); err != nil {
@@ -184,44 +190,54 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 	close(entry.prepared)
 	s.mu.Unlock()
 
+	stopCheckpointing := s.checkpointAccounting(ctx, entry.record, account, delivery.Reports)
 	jobErr := delivery.Run()
+	stopCheckpointing()
 	cancel()
 	jobErr = errors.Join(jobErr, delivery.Close())
-	if err := s.completeRecord(parent, entry, jobErr); err != nil {
-		return err
-	}
-	s.finish(entry, delivery.Reports(), jobErr)
-	return nil
+	return s.finish(parent, entry, delivery.Reports(), jobErr)
 }
 
 func (s *Service) finishPreparation(ctx context.Context, entry *job, err error) error {
-	if persistErr := s.completeRecord(ctx, entry, err); persistErr != nil {
-		return persistErr
+	if err := s.finish(ctx, entry, nil, err); err != nil {
+		return err
 	}
-	s.finish(entry, nil, err)
 	close(entry.prepared)
 	return nil
 }
 
-func (s *Service) finish(entry *job, reports []coordinator.StatusReport, err error) {
+func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.StatusReport, jobErr error) error {
+	phase := Complete
+	if jobErr != nil {
+		phase = Failed
+	}
+	attempts := entry.record.Status.Attempts
+	if entry.account != nil {
+		attempts = withAttempt(attempts, entry.account.report(phase, reports))
+	}
+	if err := s.completeRecord(ctx, entry, phase, attempts, jobErr); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry.delivery = nil
 	entry.ctx = nil
+	entry.account = nil
 	if s.active == entry {
 		s.active = nil
 	}
 	entry.status.Transfers = reports
-	entry.status.Phase = Complete
-	if err != nil {
-		entry.status.Phase = Failed
-		entry.status.Error = err.Error()
+	entry.status.Attempts = attempts
+	entry.status.Phase = phase
+	if jobErr != nil {
+		entry.status.Error = jobErr.Error()
 	}
 	if len(s.history) == historyLimit {
 		delete(s.jobs, s.history[0])
 		s.history = s.history[1:]
 	}
 	s.history = append(s.history, entry.status.ID)
+	return nil
 }
 
 func (s *Service) status(id string) (Status, bool) {
@@ -233,9 +249,13 @@ func (s *Service) status(id string) (Status, bool) {
 	}
 	result := entry.status
 	delivery := entry.delivery
+	account := entry.account
 	s.mu.Unlock()
 	if delivery != nil {
 		result.Transfers = delivery.Reports()
+	}
+	if account != nil {
+		result.Attempts = withAttempt(result.Attempts, account.report(result.Phase, result.Transfers))
 	}
 	return result, true
 }
