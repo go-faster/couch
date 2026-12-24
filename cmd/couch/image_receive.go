@@ -4,17 +4,34 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"time"
+
+	"github.com/go-faster/sdk/zctx"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.uber.org/zap"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
 	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/protocol"
+	"github.com/go-faster/couch/internal/telemetry"
 )
 
-func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout time.Duration) error {
+func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout time.Duration) (retErr error) {
+	ctx, span := telemetry.Start(ctx, "couch.agent.receive")
+	start := time.Now()
+	defer func() {
+		elapsed := time.Since(start)
+		telemetry.From(ctx).AgentJob(ctx, elapsed, retErr)
+		if retErr != nil {
+			zctx.From(ctx).Error("Image receipt failed", zap.Duration("elapsed", elapsed))
+		} else {
+			zctx.From(ctx).Info("Image registered", zap.Duration("elapsed", elapsed))
+		}
+		telemetry.End(span, retErr)
+	}()
 	address, err := jobs.DeliveryURL(jobURL)
 	if err != nil {
 		return err
@@ -53,7 +70,6 @@ func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout
 			return err
 		}
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "registered image %s (%s)\n", plan.Name, plan.Target().Digest)
 	return nil
 }
 
@@ -65,7 +81,18 @@ type imageReceiver struct {
 	channel *imageChannel
 }
 
-func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, store *containerdstore.Store) error {
+func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, store *containerdstore.Store) (retErr error) {
+	ctx, span := telemetry.Start(ctx, "couch.agent.blob")
+	defer func() {
+		if signals := telemetry.From(ctx); signals != nil {
+			outcome := "complete"
+			if retErr != nil {
+				outcome = "failed"
+			}
+			signals.AgentBlobs.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
+		}
+		telemetry.End(span, retErr)
+	}()
 	m := plan.Transfers[i]
 	endpoint, err := url.JoinPath(r.address, imageplan.TransferPath(m.TransferID))
 	if err != nil {

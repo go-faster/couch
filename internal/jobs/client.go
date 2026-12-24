@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Client submits jobs and retrieves status and agent offers.
@@ -36,6 +39,7 @@ func (c Client) Submit(ctx context.Context, address string, req Request) (string
 		return "", err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(request.Header))
 	resp, err := c.HTTP.Do(request)
 	if err != nil {
 		return "", err
@@ -109,6 +113,8 @@ func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, 
 		if offer.ID == "" || offer.Attempt == "" || offer.ExpiresAt.IsZero() {
 			return Offer{}, errors.New("coordinator returned an incomplete job offer")
 		}
+		parent := propagation.TraceContext{}.Extract(ctx, propagation.HeaderCarrier(resp.Header))
+		offer.Parent = trace.SpanContextFromContext(parent)
 		return offer, nil
 	default:
 		return Offer{}, responseError("get agent job", resp)

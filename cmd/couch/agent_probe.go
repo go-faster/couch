@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
-	"os"
 	"slices"
 	"time"
+
+	"github.com/go-faster/sdk/zctx"
 
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/protocol"
@@ -24,10 +24,10 @@ func prepareMulticast(
 		return control.Ready(ctx, id)
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
-		_, _ = fmt.Fprintf(os.Stderr, "report preparation: %v\n", err)
+		zctx.From(ctx).Warn("Preparation report failed")
 	}
 	if src == nil {
-		_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback for %x after multicast was skipped\n", id)
+		zctx.From(ctx).Info("Using HTTP fallback")
 	}
 	return src
 }
@@ -87,7 +87,7 @@ func readPreparation(
 			err := control.ReportProbe(reportCtx, p)
 			cancel()
 			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "report multicast probe: %v\n", err)
+				zctx.From(ctx).Warn("Multicast probe report failed")
 				continue
 			}
 			return nil, nil

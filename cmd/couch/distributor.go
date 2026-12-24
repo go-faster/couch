@@ -10,10 +10,13 @@ import (
 	"net/netip"
 	"os"
 
+	"github.com/go-faster/sdk/zctx"
+	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 
 	"github.com/go-faster/couch/internal/multicast"
 	"github.com/go-faster/couch/internal/protocol"
+	"github.com/go-faster/couch/internal/telemetry"
 	"github.com/go-faster/couch/internal/transfer"
 )
 
@@ -129,6 +132,11 @@ func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.M
 		return err
 	}, count); err != nil {
 		return err
+	}
+	if telemetry.From(ctx) != nil {
+		zctx.From(ctx).Debug("Multicast sent", zap.Uint32("chunks", m.ChunkCount()),
+			zap.Uint32("parity_packets", m.FECBlockCount()*protocol.FECParityShards))
+		return nil
 	}
 	if m.FEC != "" {
 		_, _ = fmt.Fprintf(os.Stderr, "sent %d chunks and %d parity packets to %s\n",

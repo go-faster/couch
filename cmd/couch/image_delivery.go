@@ -10,10 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"os"
 
 	"github.com/containerd/platforms"
+	"github.com/go-faster/sdk/zctx"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"go.uber.org/zap"
 	"golang.org/x/time/rate"
 
 	"github.com/go-faster/couch/internal/containerdstore"
@@ -22,6 +23,7 @@ import (
 	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/protocol"
 	"github.com/go-faster/couch/internal/repairhttp"
+	"github.com/go-faster/couch/internal/telemetry"
 )
 
 type imageSource struct {
@@ -51,13 +53,15 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 
 	name := req.Image
 	var blobs []ocispec.Descriptor
+	sourceCtx, sourceSpan := telemetry.Start(ctx, "couch.source.prepare")
 	if req.Registry {
-		name, blobs, err = s.store.FetchImage(ctx, s.registry, req.Image, platform, func(size uint64) {
+		name, blobs, err = s.store.FetchImage(sourceCtx, s.registry, req.Image, platform, func(size uint64) {
 			jobs.RecordOriginBytes(ctx, size)
 		})
 	} else {
-		blobs, err = s.store.ResolveImage(ctx, name, platform)
+		blobs, err = s.store.ResolveImage(sourceCtx, name, platform)
 	}
+	telemetry.End(sourceSpan, err)
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +192,18 @@ func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest, limiter
 func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sender senderOptions) error {
 	socket := multicastSender{options: sender, group: d.plan.Transfers[0].Group}
 	defer socket.close()
-	if err := d.channel.Run(ctx, wait.Ready, socket.probe); err != nil {
+	probeCtx, span := telemetry.Start(ctx, "couch.channel.probe")
+	err := d.channel.Run(probeCtx, wait.Ready, socket.probe)
+	telemetry.End(span, err)
+	if err != nil {
 		return err
 	}
 	probe := d.channel.StatusReport()
 	if probe.ProbeError != "" {
-		_, _ = fmt.Fprintf(os.Stderr, "image channel probe: %s\n", probe.ProbeError)
+		zctx.From(ctx).Warn("Image channel probe failed")
 	}
+	zctx.From(ctx).Info("Image channel ready", zap.Uint32("probes", probe.ProbesSent),
+		zap.Bool("fallback_only", probe.FallbackOnly), zap.Duration("readiness", probe.Timing.Readiness))
 
 	var failures []error
 	for i, m := range d.plan.Transfers {
@@ -217,9 +226,11 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 			},
 		}
 		close(session.start)
-		err := session.control.RunPrepared(ctx, wait.Completion, dispatch, func(ctx context.Context) error {
+		blobCtx, span := telemetry.Start(ctx, "couch.blob.deliver")
+		err := session.control.RunPrepared(blobCtx, wait.Completion, dispatch, func(ctx context.Context) error {
 			return socket.cast(ctx, send)
 		})
+		telemetry.End(span, err)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("deliver image blob sha256:%x: %w", m.Digest, err))
 			if ctx.Err() != nil {
@@ -228,12 +239,11 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 			continue
 		}
 		if dispatch == coordinator.AwaitCached {
-			_, _ = fmt.Fprintf(os.Stderr, "all targets already have sha256:%x\n", m.Digest)
+			zctx.From(ctx).Debug("Blob cached on all targets")
 		}
 	}
 	if err := errors.Join(failures...); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "image %s complete on all targets\n", d.plan.Name)
 	return nil
 }
