@@ -10,8 +10,13 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/go-faster/sdk/cliversion"
+
 	"github.com/go-faster/couch/internal/protocol"
 )
+
+// GoReleaser sets version for tagged builds and snapshots.
+var version string
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "daemon" || os.Args[1] == "agent") {
@@ -49,6 +54,14 @@ func run(ctx context.Context, args []string) error {
 		return submit(ctx, args[1:])
 	case "status":
 		return jobStatus(ctx, args[1:])
+	case "version", "--version":
+		v := version
+		if v == "" {
+			info, _ := cliversion.GetInfo("github.com/go-faster/couch")
+			v = info.Version
+		}
+		_, err := fmt.Fprintln(os.Stdout, v)
+		return err
 	case "help", "-h", "--help":
 		usage()
 		return nil
@@ -59,7 +72,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|agent|prepare|distributor|coordinator|serve> [flags]")
+	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|agent|prepare|distributor|coordinator|serve|version> [flags]")
 }
 
 func interfaceByName(name string) (*net.Interface, error) {
