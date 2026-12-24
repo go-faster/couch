@@ -92,6 +92,13 @@ inventory, applies releases before starting fetches, and reports verified
 staging results through `Complete`. [Queue tests](planner/queue_test.go)
 use a virtual clock to exercise retries, expiry, and staging pressure.
 
+The [in-memory scheduler](planner/scheduler.go) owns acquisition leases for
+one source locality. It reserves ingress and staging space for each fetch
+and prepares casts only from verified copies. Each cast keeps its receiver
+set through preparation and delivery. A late receiver can join a later wave
+using the same staged bytes. [Scheduler tests](planner/scheduler_test.go)
+cover concurrent submissions, stale generations, and retries.
+
 The standalone [blob planner](planner/) computes deterministic assignments
 from verified caches, observed paths, and bandwidth, slot, and channel
 budgets. Its tests model overlapping coverage and distributor failure and

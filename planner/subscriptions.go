@@ -54,6 +54,15 @@ type Subscriptions struct {
 	tasks map[Blob]*task
 }
 
+func (s *Subscriptions) live(now time.Time, task *task) bool {
+	for id := range task.jobs {
+		if now.Before(s.jobs[id].job.Deadline) {
+			return true
+		}
+	}
+	return false
+}
+
 // Subscribe admits a job atomically. Replaying the same job preserves progress.
 func (s *Subscriptions) Subscribe(now time.Time, job Subscription) error {
 	job, err := normalize(job)

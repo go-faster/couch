@@ -1,0 +1,115 @@
+package planner
+
+import (
+	"errors"
+	"maps"
+	"slices"
+	"time"
+)
+
+// Delivery reserves an immutable receiver set from preparation until release.
+type Delivery struct {
+	Generation uint64
+	Assignment
+}
+
+func (d Delivery) clone() Delivery {
+	d.Receivers = slices.Clone(d.Receivers)
+	return d
+}
+
+func (d Delivery) satisfied(nodes map[string]Node) bool {
+	for _, receiver := range d.Receivers {
+		if !slices.Contains(nodes[receiver].Cached, d.Blob) {
+			return false
+		}
+	}
+	return true
+}
+
+type deliveryState struct {
+	delivery Delivery
+	running  bool
+}
+
+// ErrStaleDelivery indicates a superseded, expired or mismatched reservation.
+var ErrStaleDelivery = errors.New("delivery is no longer active")
+
+// Start transitions a prepared delivery to running. Only the first caller
+// gets true and may start the cast.
+func (s *Scheduler) Start(now time.Time, d Delivery) (bool, error) {
+	s.queue.subs.mu.Lock()
+	defer s.queue.subs.mu.Unlock()
+	if !s.matches(now, d) {
+		return false, ErrStaleDelivery
+	}
+	state := s.active[d.Generation]
+	if state.running {
+		return false, nil
+	}
+	state.running = true
+	s.active[d.Generation] = state
+	return true, nil
+}
+
+// Finish releases only this attempt, including a failed preparation or cast.
+// The next pass uses verified inventory to decide which receivers still need
+// the blob. Finishing a cast never invalidates its staged source.
+func (s *Scheduler) Finish(now time.Time, d Delivery) error {
+	s.queue.subs.mu.Lock()
+	defer s.queue.subs.mu.Unlock()
+	if !s.matches(now, d) {
+		return ErrStaleDelivery
+	}
+	delete(s.active, d.Generation)
+	return nil
+}
+
+func (s *Scheduler) matches(now time.Time, d Delivery) bool {
+	state, ok := s.active[d.Generation]
+	a := state.delivery.Assignment
+	return ok && now.Before(a.ExpiresAt) && a.Blob == d.Blob && a.Channel == d.Channel &&
+		a.Distributor == d.Distributor && a.BitsPerSecond == d.BitsPerSecond &&
+		a.ExpiresAt.Equal(d.ExpiresAt) && slices.Equal(a.Receivers, d.Receivers)
+}
+
+// Cancel detaches a job. A cast with a newly unauthorized target must stop
+// as a unit. The next pass can assign its remaining eligible receivers.
+func (s *Scheduler) Cancel(now time.Time, id string) (Release, []Delivery) {
+	q := s.queue
+	q.subs.mu.Lock()
+	defer q.subs.mu.Unlock()
+	var release Release
+	q.remove(now, id, &release)
+	var stopped []Delivery
+	for _, generation := range slices.Sorted(maps.Keys(s.active)) {
+		d := s.active[generation].delivery
+		if !s.authorized(now, d) {
+			stopped = append(stopped, d)
+			delete(s.active, generation)
+		}
+	}
+	return release, stopped
+}
+
+func (s *Scheduler) authorized(now time.Time, d Delivery) bool {
+	subs := &s.queue.subs
+	task := subs.tasks[d.Blob]
+	if task == nil || !now.Before(d.ExpiresAt) {
+		return false
+	}
+	for _, receiver := range d.Receivers {
+		allowed := false
+		for id := range task.jobs {
+			job := subs.jobs[id].job
+			if _, ok := slices.BinarySearch(job.Receivers, receiver); ok && now.Before(job.Deadline) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
+}
