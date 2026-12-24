@@ -85,6 +85,8 @@ type Service struct {
 	queue     chan *job
 	journal   Journal
 	journalMu sync.Mutex
+	pending   *job
+	recover   chan struct{}
 
 	mu      sync.Mutex
 	started bool
@@ -99,6 +101,7 @@ func New(timeout time.Duration, prepare func(context.Context, Request) (*Deliver
 		prepare: prepare,
 		timeout: timeout,
 		queue:   make(chan *job, queueCapacity+1),
+		recover: make(chan struct{}, 1),
 		jobs:    make(map[string]*job),
 		history: make([]string, 0, historyLimit),
 	}
@@ -124,6 +127,8 @@ func (s *Service) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-s.recover:
+			s.retryAdmission(ctx)
 		case entry := <-s.queue:
 			if err := s.execute(ctx, entry); err != nil && ctx.Err() == nil {
 				return err
@@ -150,17 +155,29 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		if err := waitForExpiry(parent, previous.ExpiresAt); err != nil {
 			return err
 		}
-		if entry.record.Runs >= maxRuns {
-			return s.finishPreparation(parent, entry, errors.New("assignment expired after restart retry"))
-		}
 		if request.Registry {
 			request.Image = entry.status.ResolvedImage
 		}
+	}
+	if entry.record.Runs >= maxRuns {
+		return s.finishPreparation(parent, entry, errors.New("job exhausted its restart retry budget"))
 	}
 	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
 	account := &attemptAccounting{id: rand.Text(), start: time.Now()}
 	parent = zctx.With(parent, zap.String("attempt_id", account.id))
+	if s.journal != nil {
+		// Consume a run before fetching. A crash during preparation must
+		// count against the same budget as a crash during delivery.
+		next := entry.record
+		next.Status.Phase = Preparing
+		next.Status.Attempts = withAttempt(next.Status.Attempts, account.report(Preparing, nil, nil))
+		next.Runs++
+		if err := s.saveRecord(ctx, entry.record, next); err != nil {
+			return err
+		}
+		entry.record = next
+	}
 	s.mu.Lock()
 	entry.status.Phase = Preparing
 	entry.account = account
@@ -193,7 +210,6 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		next.Status.ResolvedImage = delivery.ResolvedImage
 		next.Status.Attempts = withAttempt(next.Status.Attempts, account.report(Running, nil, nil))
 		next.Attempt = &Assignment{ID: attempt, ExpiresAt: expires, RateMiB: delivery.RateMiB, Blobs: delivery.Blobs}
-		next.Runs++
 		if err := s.saveRecord(ctx, entry.record, next); err != nil {
 			return errors.Join(err, delivery.Close())
 		}

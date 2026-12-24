@@ -139,7 +139,7 @@ func TestKubernetesWorkerTermination(t *testing.T) {
 		stage string
 		phase jobs.Phase
 	}{
-		{"prepare", jobs.Queued},
+		{"prepare", jobs.Preparing},
 		{"cast", jobs.Running},
 		{"completion", jobs.Complete},
 	} {
@@ -164,6 +164,7 @@ func TestKubernetesWorkerTermination(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, state.Jobs, 1)
 			require.Equal(t, tc.phase, state.Jobs[0].Status.Phase)
+			require.Equal(t, 1, state.Jobs[0].Runs)
 			if tc.phase == jobs.Running {
 				require.NotNil(t, state.Jobs[0].Attempt)
 				require.True(t, time.Now().Before(state.Jobs[0].Attempt.ExpiresAt))

@@ -17,6 +17,8 @@ The daemon persists the job before accepting it and persists the assignment
 before offering it to agents or casting. The ConfigMap resource version guards
 each update. After a lost write response, the daemon reads back the commit
 ID. If it cannot confirm the reservation, it stops dispatching work.
+If admission is uncertain, the worker checks the journal again when the API
+recovers. It restores a committed job before accepting later submissions.
 
 Retry a lost submission response with the same `couch submit -idempotency-key`
 and identical arguments. The daemon returns the existing job URL while the
@@ -25,7 +27,9 @@ or shared across callers when mTLS is disabled. A different request with the
 same key returns HTTP 409. Use 1–128 letters, digits, dots, underscores or
 hyphens. The CLI generates a key when omitted and reports it on failure.
 
-On restart, queued jobs resume in order. An interrupted assignment continues
+On restart, queued jobs resume in order. Preparation consumes a run before
+fetching starts. A job gets one restart retry across preparation and delivery.
+An interrupted assignment continues
 to reserve the distributor until its deadline. The daemon then retries once
 with fresh transfer IDs after checking that the blob sequence is unchanged.
 Registry jobs retry the pinned image reference. Agent offers include an

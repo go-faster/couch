@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -35,26 +36,37 @@ func sameRequest(a, b Request) bool {
 }
 
 func (s *Service) enqueue(ctx context.Context, req Request, key string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := s.reconcileAdmission(ctx); err != nil {
+		return "", err
+	}
 	if key != "" {
+		s.mu.Lock()
 		for _, entry := range s.jobs {
 			if entry.key == key {
+				s.mu.Unlock()
 				if !sameRequest(entry.status.Request, req) {
 					return "", errKeyConflict
 				}
 				return entry.status.ID, nil
 			}
 		}
+		s.mu.Unlock()
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if len(s.queue) >= queueCapacity {
+		return "", errQueueFull
 	}
 	record := Record{Key: key, Status: Status{ID: rand.Text(), Phase: Queued, Request: req}}
+	entry := &job{key: key, status: record.Status, record: record,
+		prepared: make(chan struct{}), parent: trace.SpanContextFromContext(ctx)}
 	if s.journal != nil {
 		// Once admission starts, finish reconciling the write even if the
 		// submitting client disconnects. UpdateJournal bounds this work.
-		s.journalMu.Lock()
+		var submitted bool
 		err := UpdateJournal(context.WithoutCancel(ctx), s.journal, func(state *Checkpoint) error {
 			if state.Shared != nil {
 				return errors.New("journal belongs to a shared scheduler")
@@ -72,28 +84,81 @@ func (s *Service) enqueue(ctx context.Context, req Request, key string) (string,
 					queued++
 				}
 			}
-			if queued >= queueCapacity || len(s.queue) >= queueCapacity {
+			if queued >= queueCapacity {
 				return errQueueFull
 			}
 			state.Jobs = append(state.Jobs, record)
+			submitted = true
 			return nil
 		})
-		s.journalMu.Unlock()
 		if err != nil && !errors.Is(err, errReplay) {
+			if submitted {
+				s.pending = entry
+				select {
+				case s.recover <- struct{}{}:
+				default:
+				}
+			}
 			return "", err
 		}
 		if record.Status.Phase != Queued {
 			return record.Status.ID, nil
 		}
+		entry.status, entry.record = record.Status, record
 	}
-	if len(s.queue) >= queueCapacity {
-		return "", errQueueFull
-	}
-	entry := &job{
-		key: key, status: record.Status, record: record,
-		prepared: make(chan struct{}), parent: trace.SpanContextFromContext(ctx),
-	}
-	s.queue <- entry
-	s.jobs[record.Status.ID] = entry
+	s.publish(entry)
 	return record.Status.ID, nil
+}
+
+func (s *Service) publish(entry *job) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jobs[entry.status.ID] = entry
+	s.queue <- entry
+}
+
+// reconcileAdmission runs with journalMu held, before any later admission.
+// If the record is absent, a versioned write fences a delayed original save.
+func (s *Service) reconcileAdmission(ctx context.Context) error {
+	entry := s.pending
+	if entry == nil {
+		return nil
+	}
+	err := UpdateJournal(ctx, s.journal, func(state *Checkpoint) error {
+		for _, record := range state.Jobs {
+			if record.Status.ID == entry.status.ID {
+				if record.Status.Phase != Queued || record.Key != entry.key || !sameRequest(record.Status.Request, entry.status.Request) {
+					return errors.New("pending admission changed in journal")
+				}
+				return errReplay
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errReplay) {
+		s.publish(entry)
+	} else if err != nil {
+		return err
+	}
+	s.pending = nil
+	return nil
+}
+
+// An idle worker must recover a committed job even if no client resubmits it.
+func (s *Service) retryAdmission(ctx context.Context) {
+	for ctx.Err() == nil {
+		s.journalMu.Lock()
+		err := s.reconcileAdmission(ctx)
+		s.journalMu.Unlock()
+		if err == nil {
+			return
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
