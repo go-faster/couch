@@ -9,6 +9,8 @@ before publishing content.
 
 ## Distribute a file
 
+For Linux packages and OCI images, see the [release guide](examples/release.md).
+
 Run the coordinator in one terminal on Linux.
 
 ```sh

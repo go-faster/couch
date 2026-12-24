@@ -1,0 +1,91 @@
+version: 2
+project_name: couch
+
+builds:
+  - id: couch
+    main: ./cmd/couch
+    binary: couch
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -mod=readonly
+    ldflags:
+      - -s -w -X main.version=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    name_template: "couch_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: README.md
+        info: &file_info
+          owner: root
+          group: root
+          mtime: "{{ .CommitDate }}"
+      - src: LICENSE
+        info: *file_info
+
+nfpms:
+  - package_name: couch
+    homepage: https://github.com/go-faster/couch
+    maintainer: tdakkota <tdakkota@users.noreply.github.com>
+    description: Distribute immutable blobs and container images over UDP multicast.
+    license: MIT
+    formats: [apk, deb, rpm, archlinux]
+    bindir: /usr/bin
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/couch/LICENSE
+    deb:
+      lintian_overrides:
+        - statically-linked-binary
+        - changelog-file-missing-in-native-package
+
+dockers_v2:
+  - images: [ghcr.io/go-faster/couch]
+    dockerfile: release.Dockerfile
+    platforms: [linux/amd64, linux/arm64]
+    tags:
+      - "v{{ .Version }}"
+      - "{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}"
+    labels:
+      org.opencontainers.image.title: couch
+      org.opencontainers.image.source: https://github.com/go-faster/couch
+      org.opencontainers.image.licenses: MIT
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "v{{ .Version }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot.{{ .ShortCommit }}"
+
+release:
+  github:
+    owner: go-faster
+    name: couch
+  prerelease: auto
+  footer: |
+    ## Container image
+
+    `ghcr.io/go-faster/couch:v{{ .Version }}`
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+      - "^docs"
+      - "^test"
+      - "^ci"

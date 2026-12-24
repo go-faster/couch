@@ -1,0 +1,30 @@
+# Couch releases
+
+The [release workflow](../.github/workflows/release.yml) publishes on a Git
+tag such as `v0.1.0`. It builds Linux amd64 and arm64 archives and packages
+for Debian, RPM, Alpine and Arch Linux. The GitHub release includes
+`checksums.txt` with SHA-256 checksums for all downloads.
+
+The multi-platform image is `ghcr.io/go-faster/couch:v0.1.0`. Stable releases
+also update `latest`. A prerelease such as `v0.1.0-rc.1` gets its own version
+tag. Package filenames use the version without the leading `v`.
+
+The image runs as a non-root user. Provide access to the containerd socket
+when running the daemon or an image agent.
+
+## Test a snapshot
+
+Use GoReleaser v2.20.7, Docker with Buildx, and the Go version from
+`go.mod`. Run these commands from the repository root.
+
+```sh
+goreleaser check
+goreleaser release --snapshot --clean
+bash release.test.sh
+```
+
+Snapshots use `<version>-snapshot.<short commit>` and load separate local
+images with `-amd64` and `-arm64` suffixes. The smoke test checks the
+downloads, compares the native archive and Debian binaries, and runs
+`couch version` from the package and image. The workflow also runs this
+check on release-related pull requests and manual dispatches.
