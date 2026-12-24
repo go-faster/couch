@@ -83,6 +83,18 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 				return nil, fmt.Errorf("queued job %s has an assignment", status.ID)
 			}
 			pending = append(pending, entry)
+		case Preparing:
+			if active != nil || record.Runs < 1 || record.Runs > maxRuns || len(status.Attempts) == 0 {
+				return nil, fmt.Errorf("invalid preparing job %s", status.ID)
+			}
+			last := status.Attempts[len(status.Attempts)-1]
+			if last.ID == "" || last.Phase != Preparing || (record.Attempt != nil &&
+				(record.Attempt.ID == "" || record.Attempt.ExpiresAt.IsZero() || len(record.Attempt.Blobs) == 0)) {
+				return nil, fmt.Errorf("invalid preparation attempt for job %s", status.ID)
+			}
+			entry.status.Attempts = interruptedAttempt(status.Attempts, last.ID)
+			entry.record.Status.Attempts = entry.status.Attempts
+			active = entry
 		case Running:
 			if active != nil || record.Attempt == nil || record.Attempt.ID == "" ||
 				record.Attempt.ExpiresAt.IsZero() || len(record.Attempt.Blobs) == 0 ||
@@ -122,11 +134,12 @@ func (s *Service) saveRecord(ctx context.Context, prior, next Record) error {
 		var found bool
 		for i, record := range state.Jobs {
 			if record.Status.ID == prior.Status.ID {
-				if record.Status.Phase != prior.Status.Phase || attemptID(record.Attempt) != attemptID(prior.Attempt) {
+				if record.Status.Phase != prior.Status.Phase || record.Runs != prior.Runs || attemptID(record.Attempt) != attemptID(prior.Attempt) {
 					return fmt.Errorf("job %s changed before assignment update", prior.Status.ID)
 				}
 				state.Jobs[i], found = next, true
-			} else if next.Attempt != nil && record.Status.Phase == Running {
+			} else if (next.Status.Phase == Preparing || next.Status.Phase == Running) &&
+				(record.Status.Phase == Preparing || record.Status.Phase == Running) {
 				return fmt.Errorf("job %s already owns the distributor", record.Status.ID)
 			}
 		}

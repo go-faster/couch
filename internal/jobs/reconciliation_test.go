@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -73,7 +74,7 @@ func TestSubmissionReplay(t *testing.T) {
 type faultJournal struct {
 	testJournal
 	failAt Phase
-	outage bool
+	outage atomic.Bool
 	failed bool
 }
 
@@ -89,7 +90,7 @@ func (j *faultJournal) Save(ctx context.Context, state Checkpoint) error {
 }
 
 func (j *faultJournal) Load(ctx context.Context) (Checkpoint, error) {
-	if j.failed && j.outage {
+	if j.failed && j.outage.Load() {
 		return Checkpoint{}, errors.New("API unavailable")
 	}
 	return j.testJournal.Load(ctx)
@@ -106,7 +107,8 @@ func TestJournalAmbiguousWrites(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					j := &faultJournal{failAt: phase, outage: outage}
+					j := &faultJournal{failAt: phase}
+					j.outage.Store(outage)
 					runs := 0
 					s, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
 						return plannedDelivery("one", func() error {
@@ -120,7 +122,7 @@ func TestJournalAmbiguousWrites(t *testing.T) {
 					if outage && phase == Queued {
 						require.ErrorIs(t, err, context.DeadlineExceeded)
 						require.Empty(t, s.queue)
-						j.outage = false
+						j.outage.Store(false)
 						id, err = s.enqueue(t.Context(), req, "key")
 					}
 					require.NoError(t, err)
@@ -218,4 +220,159 @@ func TestJournalConflictRebasesAdmission(t *testing.T) {
 	require.Len(t, j.state.Jobs, 2)
 	require.Equal(t, queuedRecord(), j.state.Jobs[0])
 	require.Equal(t, id, j.state.Jobs[1].Status.ID)
+}
+
+func TestRecoverCommittedAdmission(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"idle", "next submission"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				j := &faultJournal{failAt: Queued}
+				j.outage.Store(true)
+				var runs []string
+				s, err := NewDurable(t.Context(), time.Minute, func(_ context.Context, req Request) (*Delivery, error) {
+					return plannedDelivery("one", func() error {
+						runs = append(runs, req.Image)
+						return nil
+					}), nil
+				}, j)
+				require.NoError(t, err)
+				req := queuedRecord().Status.Request
+				req.Image = "first"
+				_, err = s.enqueue(t.Context(), req, "first")
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Empty(t, s.queue)
+				want := []string{"first"}
+				if mode == "next submission" {
+					req.Image = "second"
+					_, err = s.enqueue(t.Context(), req, "second")
+					require.Error(t, err)
+					j.outage.Store(false)
+					_, err = s.enqueue(t.Context(), req, "second")
+					require.NoError(t, err)
+					want = append(want, "second")
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- s.Run(ctx) }()
+				synctest.Wait()
+				if mode == "idle" {
+					require.Empty(t, runs)
+					j.outage.Store(false)
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+				}
+				require.Equal(t, want, runs)
+				require.Equal(t, Complete, j.state.Jobs[0].Status.Phase)
+				cancel()
+				require.NoError(t, <-done)
+			})
+		})
+	}
+}
+
+type blockedAdmission struct {
+	testJournal
+	saving  chan struct{}
+	unblock chan struct{}
+}
+
+func (j *blockedAdmission) Save(ctx context.Context, state Checkpoint) error {
+	if len(state.Jobs) == 2 && state.Jobs[1].Status.Phase == Queued {
+		close(j.saving)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-j.unblock:
+		}
+	}
+	return j.testJournal.Save(ctx, state)
+}
+
+func TestAdmissionDoesNotBlockDelivery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		j := &blockedAdmission{saving: make(chan struct{}), unblock: make(chan struct{})}
+		s, err := NewDurable(t.Context(), time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+			d := plannedDelivery("one", func() error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			d.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			return d, nil
+		}, j)
+		require.NoError(t, err)
+		first := submitTestJob(t, s.Handler(), "first")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- s.Run(ctx) }()
+		synctest.Wait()
+		require.Equal(t, Running, getTestJob(t, s.Handler(), first).Phase)
+		submitted := make(chan error, 1)
+		go func() {
+			_, err := s.enqueue(ctx, queuedRecord().Status.Request, "second")
+			submitted <- err
+		}()
+		<-j.saving
+		served := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			path := jobsPath + "/" + first + deliveryPath + "/v1/image"
+			s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+			served <- rec.Code
+		}()
+		synctest.Wait()
+		close(j.unblock)
+		require.Len(t, served, 1)
+		require.Equal(t, http.StatusNoContent, <-served)
+		require.NoError(t, <-submitted)
+		cancel()
+		require.NoError(t, <-done)
+	})
+}
+
+func TestPreparationRestartBudget(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		first, next := queuedRecord(), queuedRecord()
+		next.Status.ID = "next"
+		next.Status.Request.Image = "next"
+		j := &testJournal{state: Checkpoint{Jobs: []Record{first, next}}}
+		var prepared []string
+		for i := range maxRuns + 1 {
+			ctx, cancel := context.WithCancel(t.Context())
+			s, err := NewDurable(ctx, time.Minute, func(_ context.Context, req Request) (*Delivery, error) {
+				prepared = append(prepared, req.Image)
+				if req.Image == "next" {
+					return plannedDelivery("new", func() error { return nil }), nil
+				}
+				cancel()
+				return nil, context.Canceled
+			}, j)
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() { done <- s.Run(ctx) }()
+			synctest.Wait()
+			cancel()
+			require.NoError(t, <-done)
+			if i < maxRuns {
+				require.Equal(t, Preparing, j.state.Jobs[0].Status.Phase)
+				require.Equal(t, i+1, j.state.Jobs[0].Runs)
+			}
+		}
+		require.Equal(t, []string{first.Status.Request.Image, first.Status.Request.Image, "next"}, prepared)
+		require.Equal(t, Failed, j.state.Jobs[0].Status.Phase)
+		require.Equal(t, Complete, j.state.Jobs[1].Status.Phase)
+		require.Len(t, j.state.Jobs[0].Status.Attempts, maxRuns)
+		for _, attempt := range j.state.Jobs[0].Status.Attempts {
+			require.Equal(t, Interrupted, attempt.Phase)
+		}
+	})
 }
