@@ -46,8 +46,13 @@ curl --cacert fleet-ca.pem --cert operator.pem --key operator-key.pem \
 
 The agent refreshes `PUT /v1/nodes/worker-a` every five seconds, including
 during a transfer. Reports expire after 20 seconds. A change of interface,
-network, role or capacity clears earlier paths for that node. Use an explicit
-interface on both sides to record a path.
+network, role, capacity or `-no-multicast` clears the affected paths. Use an
+explicit interface on both sides to record a path.
+
+One node ID can have both receiver and distributor grants. The agent and
+distributor use their respective certificate roles and renew independently.
+The fleet view includes the receiver's interface and expiry under `receiver`
+when both roles are active.
 
 Submit an image missing on the receiver to exercise a probe. Each joined
 receiver gets a positive or negative observation for that sender, multicast

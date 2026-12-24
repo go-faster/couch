@@ -78,6 +78,36 @@ func TestAuthenticatedReports(t *testing.T) {
 	require.True(t, snapshot.Nodes["two"].ExpiresAt.After(time.Now()))
 }
 
+func TestAuthenticatedMixedRoles(t *testing.T) {
+	t.Parallel()
+
+	roles := sender().Roles
+	roles.Receive = true
+	r, err := New(map[string]Grant{"one": {Roles: roles}, "two": {Roles: roles}}, "one", sender())
+	require.NoError(t, err)
+	handler := mtls.Authenticate(r.Handler(http.NotFoundHandler()))
+	for _, tc := range []struct {
+		id, identity string
+		report       Capability
+		want         int
+	}{
+		{"one", "agent/one", receiver(), http.StatusNoContent},
+		{"one", "distributor/one", sender(), http.StatusForbidden},
+		{"two", "distributor/two", sender(), http.StatusNoContent},
+		{"two", "agent/two", receiver(), http.StatusNoContent},
+		{"two", "agent/two", sender(), http.StatusForbidden},
+		{"two", "distributor/two", receiver(), http.StatusForbidden},
+	} {
+		data, err := json.Marshal(tc.report)
+		require.NoError(t, err)
+		w := verifiedRequest(t, handler, http.MethodPut, nodesPath+tc.id, tc.identity, string(data))
+		require.Equal(t, tc.want, w.Code)
+	}
+	view := r.Snapshot(time.Now())
+	require.Equal(t, roles, view.Nodes["one"].Roles)
+	require.Equal(t, roles, view.Nodes["two"].Roles)
+}
+
 func FuzzCapability(f *testing.F) {
 	for _, report := range []Capability{receiver(), sender()} {
 		data, err := json.Marshal(report)

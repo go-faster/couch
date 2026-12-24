@@ -44,7 +44,7 @@ func (r *Registry) Handler(jobs http.Handler) http.Handler {
 func (r *Registry) handleReport(w http.ResponseWriter, req *http.Request) {
 	id := req.PathValue("id")
 	agent := mtls.VerifiedAgent(req.Context(), id)
-	if id == r.local || (!agent && !mtls.VerifiedDistributor(req.Context(), id)) {
+	if !agent && (id == r.local || !mtls.VerifiedDistributor(req.Context(), id)) {
 		http.Error(w, "matching remote node identity required", http.StatusForbidden)
 		return
 	}
@@ -53,7 +53,7 @@ func (r *Registry) handleReport(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid node report", http.StatusBadRequest)
 		return
 	}
-	if !r.allowed(id, capability) || agent != capability.Roles.Receive ||
+	if !r.allowed(id, capability) || agent != capability.Roles.Receive || (!agent && capability.NoMulticast) ||
 		(agent && capability.Roles != (Roles{Receive: true})) {
 		http.Error(w, "node capability denied", http.StatusForbidden)
 		return

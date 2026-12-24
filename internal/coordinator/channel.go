@@ -76,7 +76,8 @@ func (p *ChannelProbe) StatusReport() StatusReport {
 	return p.session.StatusReport()
 }
 
-// PathResults excludes cached, disabled, late and untested receivers.
+// PathResults includes confirmed challenges even if the readiness request
+// raced the send. Only infer a miss if readiness preceded a successful send.
 func (p *ChannelProbe) PathResults() []PathResult {
 	s := p.session
 	s.mu.Lock()
@@ -86,8 +87,8 @@ func (p *ChannelProbe) PathResults() []PathResult {
 	}
 	var results []PathResult
 	for i, prep := range p.preparations {
-		if prep.Joined && prep.joinedAfter < s.lastProbeSent {
-			agent := s.agents[i]
+		agent := s.agents[i]
+		if prep.Joined && (agent.ProbeReceived || prep.joinedAfter < s.lastProbeSent) {
 			results = append(results, PathResult{
 				Receiver: agent.ID, Interface: prep.Interface, Network: prep.Network, Reached: agent.ProbeReceived,
 			})

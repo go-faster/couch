@@ -186,6 +186,54 @@ func TestObservationOrderingAndScope(t *testing.T) {
 	require.Len(t, view.Planner("").Channels, 1)
 }
 
+func TestIndependentRoleLeases(t *testing.T) {
+	t.Parallel()
+
+	roles := sender().Roles
+	roles.Receive = true
+	r, err := New(map[string]Grant{"one": {Roles: roles}, "two": {Roles: roles}}, "one", sender())
+	require.NoError(t, err)
+	r.report(now, "one", receiver())
+	r.report(now, "two", sender())
+	r.report(now, "two", receiver())
+	r.Observe(now, probe(t, r, now, "one", group), []coordinator.PathResult{result("two", true)})
+	r.Observe(now, probe(t, r, now, "two", group), []coordinator.PathResult{result("one", true)})
+	at := now.Add(nodeTTL / 2)
+	r.report(at, "one", receiver())
+	r.report(at, "two", sender())
+	view := r.Snapshot(at)
+	require.Equal(t, roles, view.Nodes["one"].Roles)
+	require.Equal(t, roles, view.Nodes["two"].Roles)
+	require.Equal(t, "eth0", view.Nodes["two"].Interface)
+	require.Equal(t, "eth1", view.Nodes["two"].Receiver.Interface)
+	require.Len(t, view.Planner("").Channels, 2)
+	require.Equal(t, planner.Budget(receiver().Ingress), view.Planner("").Nodes["two"].Ingress)
+	require.Equal(t, planner.Budget(sender().Egress), view.Planner("").Nodes["two"].Egress)
+	view = r.Snapshot(now.Add(nodeTTL))
+	require.Equal(t, sender().Roles, view.Nodes["two"].Roles)
+	require.Len(t, view.Paths, 1)
+	require.Equal(t, "two", view.Paths[0].Channel.Sender)
+	require.Len(t, view.Planner("two").Channels, 1)
+}
+
+func TestDisableMulticast(t *testing.T) {
+	t.Parallel()
+
+	r := registry(t)
+	r.report(now, "alice", receiver())
+	p := probe(t, r, now, "one", group)
+	r.Observe(now, p, []coordinator.PathResult{result("alice", true)})
+	require.Len(t, r.Snapshot(now).Planner("").Channels, 1)
+	disabled := receiver()
+	disabled.NoMulticast = true
+	at := now.Add(time.Second)
+	r.report(at, "alice", disabled)
+	r.Observe(at, probe(t, r, at, "one", group), []coordinator.PathResult{result("alice", true)})
+	require.Empty(t, r.Snapshot(at).Paths)
+	r.report(at.Add(time.Second), "alice", receiver())
+	require.Empty(t, r.Snapshot(at.Add(time.Second)).Paths)
+}
+
 func TestProbeRateAndAuthorization(t *testing.T) {
 	t.Parallel()
 

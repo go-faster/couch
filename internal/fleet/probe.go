@@ -44,7 +44,7 @@ func (r *Registry) BeginProbe(now time.Time, sender string, group netip.AddrPort
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expire(now)
-	m := r.members[sender]
+	m := r.distributors[sender]
 	if !m.node.Roles.Cast || !group.Addr().Is4() || !group.Addr().IsMulticast() || group.Port() == 0 {
 		return Probe{}, false
 	}
@@ -57,7 +57,7 @@ func (r *Registry) Allow(now time.Time, probe *Probe) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sender := probe.channel.Sender
-	m := r.members[sender]
+	m := r.distributors[sender]
 	if !m.node.Roles.Cast || m.changed.After(probe.started) ||
 		(!m.node.ExpiresAt.IsZero() && !now.Before(m.node.ExpiresAt)) {
 		return false
@@ -82,14 +82,14 @@ func (r *Registry) Observe(now time.Time, probe Probe, results []coordinator.Pat
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expire(now)
-	source := r.members[probe.channel.Sender]
+	source := r.distributors[probe.channel.Sender]
 	expires := probe.firstSent.Add(pathTTL)
 	if !now.Before(expires) || !source.node.Roles.Cast || source.changed.After(probe.started) {
 		return
 	}
 	for _, result := range results {
-		target := r.members[result.Receiver]
-		if !target.node.Roles.Receive || target.changed.After(probe.firstSent) ||
+		target := r.receivers[result.Receiver]
+		if !target.node.Roles.Receive || target.node.NoMulticast || target.changed.After(probe.firstSent) ||
 			target.node.Interface != result.Interface || target.node.Network != result.Network ||
 			result.Network != probe.channel.Network {
 			continue

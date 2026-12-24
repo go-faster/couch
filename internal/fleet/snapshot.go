@@ -19,9 +19,22 @@ func (r *Registry) Snapshot(now time.Time) Snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expire(now)
-	result := Snapshot{Nodes: make(map[string]Node, len(r.members)), Paths: make([]Observation, 0, len(r.paths))}
-	for id, m := range r.members {
+	result := Snapshot{Nodes: make(map[string]Node, len(r.distributors)+len(r.receivers)), Paths: make([]Observation, 0, len(r.paths))}
+	for id, m := range r.distributors {
 		result.Nodes[id] = m.node
+	}
+	for id, m := range r.receivers {
+		node, dual := result.Nodes[id]
+		if !dual {
+			result.Nodes[id] = m.node
+			continue
+		}
+		node.Roles.Receive = true
+		node.Receiver = &ReceiverReport{
+			Interface: m.node.Interface, Network: m.node.Network, NoMulticast: m.node.NoMulticast,
+			Ingress: m.node.Ingress, ExpiresAt: m.node.ExpiresAt,
+		}
+		result.Nodes[id] = node
 	}
 	for _, path := range r.paths {
 		result.Paths = append(result.Paths, path)
@@ -48,6 +61,9 @@ func (s Snapshot) Planner(sender string) planner.Snapshot {
 		if node.Roles.Receive || node.Roles.Acquire {
 			capacity.Ingress = planner.Budget(node.Ingress)
 		}
+		if node.Receiver != nil {
+			capacity.Ingress = planner.Budget(node.Receiver.Ingress)
+		}
 		if node.Roles.Cast && (sender == "" || sender == id) {
 			capacity.Egress = planner.Budget(node.Egress)
 		}
@@ -57,6 +73,17 @@ func (s Snapshot) Planner(sender string) planner.Snapshot {
 		if !path.Reached || (sender != "" && sender != path.Channel.Sender) {
 			continue
 		}
+		source, target := s.Nodes[path.Channel.Sender], s.Nodes[path.Receiver]
+		if !source.Roles.Cast || !target.Roles.Receive || target.NoMulticast {
+			continue
+		}
+		receiverExpiry := target.ExpiresAt
+		if target.Receiver != nil {
+			if target.Receiver.NoMulticast {
+				continue
+			}
+			receiverExpiry = target.Receiver.ExpiresAt
+		}
 		id := path.Channel.id()
 		channel, ok := out.Channels[id]
 		if !ok {
@@ -64,9 +91,9 @@ func (s Snapshot) Planner(sender string) planner.Snapshot {
 			out.Channels[id] = channel
 		}
 		expiry := path.ExpiresAt
-		for _, node := range []Node{s.Nodes[path.Channel.Sender], s.Nodes[path.Receiver]} {
-			if !node.ExpiresAt.IsZero() && node.ExpiresAt.Before(expiry) {
-				expiry = node.ExpiresAt
+		for _, deadline := range []time.Time{source.ExpiresAt, receiverExpiry} {
+			if !deadline.IsZero() && deadline.Before(expiry) {
+				expiry = deadline
 			}
 		}
 		channel.Reachable[path.Receiver] = expiry

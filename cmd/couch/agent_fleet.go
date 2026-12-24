@@ -14,7 +14,8 @@ import (
 func (o agentOptions) startHeartbeat(ctx context.Context, address, id string) (func(), error) {
 	capability := fleet.Capability{
 		Roles: fleet.Roles{Receive: true}, Interface: o.interfaceName, Network: o.network,
-		Ingress: fleet.Capacity{BitsPerSecond: o.ingress, Slots: 1},
+		NoMulticast: o.noMulticast,
+		Ingress:     fleet.Capacity{BitsPerSecond: o.ingress, Slots: 1},
 	}
 	if capability.Interface == "" {
 		capability.Interface = "system"

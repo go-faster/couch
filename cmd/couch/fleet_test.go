@@ -42,7 +42,7 @@ func TestFleetConfiguration(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "policy.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{
-		"sender":{"roles":{"cast":true,"seed":true},"placement":{"site":"east"}},
+		"sender":{"roles":{"receive":true,"cast":true,"seed":true},"placement":{"site":"east"}},
 		"alice":{"roles":{"receive":true}}
 	}`), 0o600))
 	opts := fleetOptions{file: path, network: "lan", ingress: 100}
@@ -65,6 +65,8 @@ func TestFleetConfiguration(t *testing.T) {
 	require.Equal(t, "east", view.Nodes["sender"].Placement.Site)
 	require.Equal(t, uint64(80<<20), view.Nodes["sender"].Egress.BitsPerSecond)
 	require.Equal(t, uint64(100), view.Nodes["sender"].Ingress.BitsPerSecond)
+	require.False(t, view.Nodes["sender"].Roles.Receive)
+	require.True(t, f.registry.GrantFor("sender").Roles.Receive)
 }
 
 func TestFleetHeartbeatAndProbe(t *testing.T) {
@@ -132,5 +134,15 @@ func TestFleetHeartbeatAndProbe(t *testing.T) {
 			return nil
 		}))
 		require.Equal(t, coordinator.UseFallback, d.channel.Dispatch(0))
+
+		// An immediate restart in HTTP-only mode invalidates the old path.
+		o := agentOptions{httpClient: &http.Client{Transport: agentTransport{handler: handler, id: "alice"}},
+			network: "lan", interfaceName: "eth1", ingress: 100, noMulticast: true}
+		stop, err := o.startHeartbeat(t.Context(), address, "alice")
+		require.NoError(t, err)
+		stop()
+		view = registry.Snapshot(time.Now())
+		require.True(t, view.Nodes["alice"].NoMulticast)
+		require.Empty(t, view.Planner("sender").Channels)
 	})
 }

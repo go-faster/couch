@@ -45,17 +45,29 @@ type Capacity struct {
 
 // Capability is a node's current report. The certificate supplies the ID.
 type Capability struct {
-	Roles     Roles    `json:"roles"`
-	Interface string   `json:"interface"`
-	Network   string   `json:"network"`
-	Ingress   Capacity `json:"ingress"`
-	Egress    Capacity `json:"egress"`
+	Roles       Roles    `json:"roles"`
+	NoMulticast bool     `json:"no_multicast,omitempty"`
+	Interface   string   `json:"interface"`
+	Network     string   `json:"network"`
+	Ingress     Capacity `json:"ingress"`
+	Egress      Capacity `json:"egress"`
 }
 
 type Node struct {
 	Capability
 	Placement Placement `json:"placement"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	// Receiver is present when the same node also reports distributor roles.
+	Receiver *ReceiverReport `json:"receiver,omitempty"`
+}
+
+// ReceiverReport preserves the receiver's interface and independent lease.
+type ReceiverReport struct {
+	Interface   string    `json:"interface"`
+	Network     string    `json:"network"`
+	NoMulticast bool      `json:"no_multicast,omitempty"`
+	Ingress     Capacity  `json:"ingress"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 type member struct {
@@ -71,12 +83,13 @@ const (
 // Registry is an in-memory view of one coordinator's fleet. The local
 // distributor lives with the daemon. Remote nodes must renew their reports.
 type Registry struct {
-	mu      sync.Mutex
-	local   string
-	grants  map[string]Grant
-	members map[string]member
-	paths   map[pathKey]Observation
-	probes  map[string]*rate.Limiter
+	mu           sync.Mutex
+	local        string
+	grants       map[string]Grant
+	distributors map[string]member
+	receivers    map[string]member
+	paths        map[pathKey]Observation
+	probes       map[string]*rate.Limiter
 }
 
 // New installs trusted policy and registers the local distributor.
@@ -87,13 +100,14 @@ func New(grants map[string]Grant, local string, source Capability) (*Registry, e
 		}
 	}
 	r := &Registry{
-		grants: maps.Clone(grants), local: local, members: make(map[string]member),
+		grants: maps.Clone(grants), local: local,
+		distributors: make(map[string]member), receivers: make(map[string]member),
 		paths: make(map[pathKey]Observation), probes: make(map[string]*rate.Limiter),
 	}
 	if source.Roles.Receive || !r.allowed(local, source) {
 		return nil, errors.New("invalid or unauthorized local distributor")
 	}
-	r.members[local] = member{node: Node{Capability: source, Placement: grants[local].Placement}}
+	r.distributors[local] = member{node: Node{Capability: source, Placement: grants[local].Placement}}
 	return r, nil
 }
 
@@ -111,35 +125,41 @@ func (r *Registry) report(now time.Time, id string, capability Capability) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expire(now)
-	old := r.members[id]
+	members := r.distributors
+	if capability.Roles.Receive {
+		members = r.receivers
+	}
+	old := members[id]
 	if old.node.ExpiresAt.After(now.Add(nodeTTL)) {
 		return
 	}
 	if old.node.Capability != capability {
-		r.invalidate(id)
+		r.invalidate(id, capability.Roles.Receive)
 		old.changed = now
 	}
 	old.node = Node{Capability: capability, Placement: r.grants[id].Placement, ExpiresAt: now.Add(nodeTTL)}
-	r.members[id] = old
+	members[id] = old
 }
 
-func (r *Registry) invalidate(id string) {
+func (r *Registry) invalidate(id string, receive bool) {
 	for key := range r.paths {
-		if key.channel.Sender == id || key.receiver == id {
+		if (receive && key.receiver == id) || (!receive && key.channel.Sender == id) {
 			delete(r.paths, key)
 		}
 	}
 }
 
 func (r *Registry) expire(now time.Time) {
-	for id, m := range r.members {
-		if !m.node.ExpiresAt.IsZero() && !now.Before(m.node.ExpiresAt) {
-			delete(r.members, id)
+	for _, members := range []map[string]member{r.distributors, r.receivers} {
+		for id, m := range members {
+			if !m.node.ExpiresAt.IsZero() && !now.Before(m.node.ExpiresAt) {
+				delete(members, id)
+			}
 		}
 	}
 	for key, path := range r.paths {
-		_, sender := r.members[key.channel.Sender]
-		_, receiver := r.members[key.receiver]
+		_, sender := r.distributors[key.channel.Sender]
+		_, receiver := r.receivers[key.receiver]
 		if !now.Before(path.ExpiresAt) || !sender || !receiver {
 			delete(r.paths, key)
 		}

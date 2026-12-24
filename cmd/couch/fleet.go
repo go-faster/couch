@@ -61,6 +61,8 @@ func (o fleetOptions) configure(tlsConfig *tls.Config, sender senderOptions) (*d
 		return nil, errors.New("invalid fleet policy")
 	}
 	roles := grants[id].Roles
+	// A receiver sharing this ID reports its own interface and capacity.
+	roles.Receive = false
 	source := fleet.Capability{
 		Roles: roles, Network: o.network, Interface: sender.interfaceName,
 		Ingress: fleet.Capacity{BitsPerSecond: o.ingress, Slots: 1},
