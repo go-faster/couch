@@ -21,7 +21,7 @@ tests that require real multicast behind the `integration` build tag.
 ## Layout
 
 - `cmd/couch` — blob commands and the image job daemon, client, and agent.
-- `planner` — shared blob subscriptions, placement, multicast paths, and capacity claims.
+- `planner` — shared subscriptions, staging queue, placement, paths, and capacity claims.
 - `internal/coordinator` — HTTP announcements, best-effort readiness, and results.
 - `internal/jobs` — image job queue, HTTP API, and durable assignment contract.
 - `internal/jobskube` — Kubernetes ConfigMap job journal.
