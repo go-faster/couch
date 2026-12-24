@@ -137,17 +137,17 @@ func reportTransfer(ctx context.Context, control *coordinator.Client, m protocol
 
 func (o agentOptions) receive(ctx context.Context, m protocol.Manifest, control *coordinator.Client) error {
 	if o.containerdSocket == "" {
-		return o.receiveBlob(ctx, m, control, nil)
+		return o.receiveBlob(ctx, m, control, nil, nil)
 	}
 	store, err := containerdstore.Open(o.containerdSocket, o.containerdNamespace)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = store.Close() }()
-	return o.receiveBlob(ctx, m, control, store)
+	return o.receiveBlob(ctx, m, control, store, nil)
 }
 
-func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, control *coordinator.Client, store transfer.ContentStore) error {
+func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, control *coordinator.Client, store transfer.ContentStore, channel *imageChannel) error {
 	if store != nil {
 		present, err := store.Has(ctx, m.Digest, m.Size)
 		if err != nil {
@@ -172,7 +172,10 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 	}
 
 	var src transfer.Datagrams
-	if !o.noMulticast {
+	switch {
+	case channel != nil:
+		src = channel.source
+	case !o.noMulticast:
 		ifi, err := interfaceByName(o.interfaceName)
 		if err != nil {
 			return err

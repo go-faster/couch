@@ -35,7 +35,7 @@ func daemon(ctx context.Context, args []string) error {
 	tlsFlags(flags, &tlsFiles)
 	var registry registryOptions
 	registry.flags(flags)
-	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per blob (0 selects fallback)")
+	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per image job (0 selects fallback)")
 	flags.DurationVar(&source.wait.Completion, "completion-timeout", 2*time.Minute, "time to collect results after multicast or fallback starts")
 	source.sender.flags(flags)
 	if err := flags.Parse(args); err != nil {

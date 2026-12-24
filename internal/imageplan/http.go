@@ -12,6 +12,9 @@ import (
 // Path is the coordinator endpoint for the image plan.
 const Path = "/v1/image"
 
+// ChannelPath scopes image job preparation and probe reports.
+const ChannelPath = Path + "/channel"
+
 // TransferPath scopes the existing control and repair endpoints to one blob.
 func TransferPath(id protocol.TransferID) string {
 	return fmt.Sprintf("%s/transfers/%x", Path, id)

@@ -1,9 +1,12 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,6 +63,16 @@ func (c *Client) Ready(ctx context.Context, transferID protocol.TransferID) (fal
 	return header.Get(deliveryHeader) == deliveryFallback, err
 }
 
+// PrepareChannel reports cache inventory and group membership for the job probe.
+func (c *Client) PrepareChannel(ctx context.Context, id protocol.TransferID, prep ChannelPreparation) (fallbackOnly bool, err error) {
+	data, err := json.Marshal(prep)
+	if err != nil {
+		return false, err
+	}
+	header, err := c.updateBody(ctx, bytes.NewReader(data), id, readyPath)
+	return header.Get(deliveryHeader) == deliveryFallback, err
+}
+
 // ReportProbe confirms that the agent received a multicast probe.
 func (c *Client) ReportProbe(ctx context.Context, p protocol.Probe) error {
 	_, err := c.update(ctx, p.TransferID, probePath, strconv.FormatUint(uint64(p.Sequence), 10), fmt.Sprintf("%x", p.Challenge))
@@ -76,9 +89,20 @@ func (c *Client) Report(ctx context.Context, transferID protocol.TransferID, res
 }
 
 func (c *Client) update(ctx context.Context, transferID protocol.TransferID, event string, details ...string) (http.Header, error) {
+	return c.updateBody(ctx, http.NoBody, transferID, event, details...)
+}
+
+func (c *Client) updateBody(ctx context.Context, body io.Reader, transferID protocol.TransferID, event string, details ...string) (http.Header, error) {
 	path := append([]string{transfersPath, fmt.Sprintf("%x", transferID), event}, details...)
 	endpoint := c.agent.JoinPath(path...)
-	resp, err := c.request(ctx, http.MethodPut, endpoint)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	if body != http.NoBody {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}

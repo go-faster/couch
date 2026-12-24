@@ -89,6 +89,7 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 		Handler:       delivery.handler,
 		Run:           func() error { return delivery.run(ctx, s.wait, s.sender) },
 		Reports:       delivery.reports,
+		ChannelReport: delivery.channel.StatusReport,
 		Close:         release,
 	}, nil
 }
@@ -99,6 +100,7 @@ type imageDelivery struct {
 	handler http.Handler
 	blobs   []imageSession
 	limiter *rate.Limiter
+	channel *coordinator.ChannelProbe
 }
 
 type imageSession struct {
@@ -111,7 +113,12 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 	if err := plan.Write(&data); err != nil {
 		return nil, err
 	}
+	probe, err := coordinator.NewChannelProbe(plan.ProbeID, plan.Transfers[0].Group, targets, len(plan.Transfers))
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
+	mux.Handle(imageplan.ChannelPath+"/", http.StripPrefix(imageplan.ChannelPath, probe.Handler()))
 	mux.HandleFunc("GET "+imageplan.Path, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -141,6 +148,7 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		handler: mux,
 		blobs:   sessions,
 		limiter: limiter,
+		channel: probe,
 	}
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
 		report := struct {
@@ -178,17 +186,25 @@ func imageBlobHandler(store *containerdstore.Store, m protocol.Manifest, limiter
 }
 
 func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sender senderOptions) error {
+	socket := multicastSender{options: sender, group: d.plan.Transfers[0].Group}
+	defer socket.close()
+	if err := d.channel.Run(ctx, wait.Ready, socket.probe); err != nil {
+		return err
+	}
+	probe := d.channel.StatusReport()
+	if probe.ProbeError != "" {
+		_, _ = fmt.Fprintf(os.Stderr, "image channel probe: %s\n", probe.ProbeError)
+	}
+
 	var failures []error
 	for i, m := range d.plan.Transfers {
 		session := d.blobs[i]
-		close(session.start)
-		cast := false
-		err := sender.runSession(ctx, wait, sessionSend{
+		dispatch := d.channel.Dispatch(i)
+		send := sessionSend{
 			session:  session.control,
 			manifest: m,
 			limiter:  d.limiter,
 			openBlob: func(ctx context.Context) (io.ReadCloser, error) {
-				cast = true
 				blob, err := d.store.OpenBlob(ctx, m.Digest, m.Size)
 				if err != nil {
 					return nil, err
@@ -199,6 +215,10 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 					io.Closer
 				}{Reader: reader, Closer: blob}, nil
 			},
+		}
+		close(session.start)
+		err := session.control.RunPrepared(ctx, wait.Completion, dispatch, func(ctx context.Context) error {
+			return socket.cast(ctx, send)
 		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("deliver image blob sha256:%x: %w", m.Digest, err))
@@ -207,7 +227,7 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 			}
 			continue
 		}
-		if !cast && !session.control.StatusReport().FallbackOnly {
+		if dispatch == coordinator.AwaitCached {
 			_, _ = fmt.Fprintf(os.Stderr, "all targets already have sha256:%x\n", m.Digest)
 		}
 	}

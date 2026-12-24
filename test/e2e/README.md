@@ -20,7 +20,7 @@ The test starts the same image digest on both receivers in each scenario.
 | HTTP-only | Registry ingestion and delivery through authenticated HTTP |
 | Multicast | Both receivers confirm the probe and receive the image |
 | Warm repeat | Both receivers complete from cache without probes or registry downloads |
-| Mixed | One receiver joins multicast and the other completes while its multicast traffic is blocked |
+| Mixed | One job probe confirms the multicast receiver and the blocked receiver uses HTTP for every missing blob |
 | Restart | A killed daemon recovers the pinned job through Kubernetes with one new attempt and fresh transfer IDs |
 
 Each scenario prints elapsed seconds, successful registry GET response bytes,

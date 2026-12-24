@@ -20,6 +20,25 @@ func prepareMulticast(
 	id protocol.TransferID,
 	conn *net.UDPConn,
 ) transfer.Datagrams {
+	src, err := awaitMulticast(ctx, control, id, conn, func(ctx context.Context) (bool, error) {
+		return control.Ready(ctx, id)
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		_, _ = fmt.Fprintf(os.Stderr, "report preparation: %v\n", err)
+	}
+	if src == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback for %x after multicast was skipped\n", id)
+	}
+	return src
+}
+
+func awaitMulticast(
+	ctx context.Context,
+	control *coordinator.Client,
+	id protocol.TransferID,
+	conn *net.UDPConn,
+	ready func(context.Context) (bool, error),
+) (transfer.Datagrams, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type preparation struct {
@@ -28,7 +47,7 @@ func prepareMulticast(
 	}
 	done := make(chan preparation, 1)
 	go func() {
-		fallbackOnly, err := control.Ready(ctx, id)
+		fallbackOnly, err := ready(ctx)
 		_ = conn.SetReadDeadline(time.Now())
 		done <- preparation{fallbackOnly: fallbackOnly, err: err}
 	}()
@@ -38,19 +57,15 @@ func prepareMulticast(
 		cancel()
 	}
 	result := <-done
-	if err := result.err; err != nil && !errors.Is(err, context.Canceled) {
-		_, _ = fmt.Fprintf(os.Stderr, "report preparation: %v\n", err)
-	}
 	if result.fallbackOnly {
-		_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback for %x after multicast was skipped\n", id)
-		return nil
+		return nil, result.err
 	}
 	// The receipt goroutine has finished touching the socket.
 	_ = conn.SetReadDeadline(time.Time{})
 	if len(first) == 0 {
-		return conn
+		return conn, result.err
 	}
-	return &firstDatagram{UDPConn: conn, first: first}
+	return &firstDatagram{UDPConn: conn, first: first}, result.err
 }
 
 func readPreparation(

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"time"
 
@@ -22,31 +23,9 @@ type sessionSend struct {
 }
 
 func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadlines, s sessionSend) error {
-	var conn *net.UDPConn
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
-	open := func() error {
-		if conn != nil {
-			return nil
-		}
-		var err error
-		conn, err = o.open()
-		return err
-	}
-	err := s.session.RunWithProbes(ctx, wait, func(ctx context.Context, p protocol.Probe) error {
-		if err := open(); err != nil {
-			return err
-		}
-		deadline, _ := ctx.Deadline()
-		if err := conn.SetWriteDeadline(deadline); err != nil {
-			return err
-		}
-		_, err := conn.WriteToUDPAddrPort(p.AppendTo(nil), s.manifest.Group)
-		return err
-	}, func(ctx context.Context) error {
+	socket := multicastSender{options: o, group: s.manifest.Group}
+	defer socket.close()
+	err := s.session.RunWithProbes(ctx, wait, socket.probe, func(ctx context.Context) error {
 		report := s.session.StatusReport()
 		var prepared, reached int
 		for _, agent := range report.Agents {
@@ -62,22 +41,7 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 		if report.ProbeError != "" {
 			_, _ = fmt.Fprintf(os.Stderr, "multicast probe: %s\n", report.ProbeError)
 		}
-		if err := open(); err != nil {
-			return err
-		}
-		if err := conn.SetWriteDeadline(time.Time{}); err != nil {
-			return err
-		}
-		src, err := s.openBlob(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = src.Close() }()
-		limiter := s.limiter
-		if limiter == nil {
-			limiter = o.newLimiter()
-		}
-		return o.send(ctx, conn, s.manifest, src, limiter, s.session.RecordMulticastBytes)
+		return socket.cast(ctx, s)
 	})
 	if report := s.session.StatusReport(); report.FallbackOnly {
 		_, _ = fmt.Fprintf(os.Stderr, "skipped multicast for %s, using HTTP fallback\n", report.TransferID)
@@ -86,4 +50,56 @@ func (o senderOptions) runSession(ctx context.Context, wait coordinator.Deadline
 		}
 	}
 	return err
+}
+
+type multicastSender struct {
+	options senderOptions
+	group   netip.AddrPort
+	conn    *net.UDPConn
+}
+
+func (s *multicastSender) open() error {
+	if s.conn != nil {
+		return nil
+	}
+	var err error
+	s.conn, err = s.options.open()
+	return err
+}
+
+func (s *multicastSender) close() {
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+}
+
+func (s *multicastSender) probe(ctx context.Context, p protocol.Probe) error {
+	if err := s.open(); err != nil {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if err := s.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err := s.conn.WriteToUDPAddrPort(p.AppendTo(nil), s.group)
+	return err
+}
+
+func (s *multicastSender) cast(ctx context.Context, blob sessionSend) error {
+	if err := s.open(); err != nil {
+		return err
+	}
+	if err := s.conn.SetWriteDeadline(time.Time{}); err != nil {
+		return err
+	}
+	src, err := blob.openBlob(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	limiter := blob.limiter
+	if limiter == nil {
+		limiter = s.options.newLimiter()
+	}
+	return s.options.send(ctx, s.conn, blob.manifest, src, limiter, blob.session.RecordMulticastBytes)
 }
