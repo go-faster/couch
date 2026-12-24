@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/url"
-	"os"
 	"slices"
+
+	"github.com/go-faster/sdk/zctx"
 
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
@@ -51,7 +51,7 @@ func (o agentOptions) prepareImageChannel(ctx context.Context, address, id strin
 	group := plan.Transfers[0].Group
 	conn, err := multicast.Listen(group, ifi)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback after multicast join failed for %s: %v\n", group, err)
+		zctx.From(ctx).Warn("Multicast join failed, using HTTP fallback")
 		_, err := ready(ctx)
 		return disabled, err
 	}
@@ -59,6 +59,9 @@ func (o agentOptions) prepareImageChannel(ctx context.Context, address, id strin
 	src, err := awaitMulticast(ctx, control, plan.ProbeID, conn, ready)
 	if err != nil || src == nil {
 		_ = conn.Close()
+		if err == nil {
+			zctx.From(ctx).Info("Using HTTP fallback for image")
+		}
 		return disabled, err
 	}
 	return &imageChannel{source: src, close: func() { _ = conn.Close() }}, nil

@@ -8,14 +8,17 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"time"
+
+	"github.com/go-faster/sdk/zctx"
+	"go.uber.org/zap"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/jobskube"
 	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
+	"github.com/go-faster/couch/internal/telemetry"
 )
 
 func daemon(ctx context.Context, args []string) error {
@@ -86,6 +89,9 @@ func daemon(ctx context.Context, args []string) error {
 	}
 	var tlsConfig *tls.Config
 	handler := service.Handler()
+	if signals := telemetry.From(ctx); signals != nil {
+		handler = signals.HTTP(handler)
+	}
 	if tlsFiles.Enabled() {
 		tlsConfig, err = tlsFiles.Server()
 		if err != nil {
@@ -101,6 +107,6 @@ func daemon(ctx context.Context, args []string) error {
 	if tlsConfig != nil {
 		listener = tls.NewListener(listener, tlsConfig)
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "coordinator daemon listening on %s\n", listener.Addr())
+	zctx.From(ctx).Info("Coordinator listening", zap.String("address", listener.Addr().String()))
 	return runHTTP(ctx, newHTTPServer(handler), listener, service.Run)
 }

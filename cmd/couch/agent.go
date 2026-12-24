@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
+
+	"github.com/go-faster/sdk/zctx"
+	"go.uber.org/zap"
 
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
@@ -154,7 +156,7 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 			return err
 		}
 		if present {
-			_, _ = fmt.Fprintf(os.Stderr, "containerd already has sha256:%x\n", m.Digest)
+			zctx.From(ctx).Debug("Blob cached")
 			return nil
 		}
 	}
@@ -186,13 +188,13 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 			defer func() { _ = conn.Close() }()
 			src = conn
 			if control != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "joined %s for %x\n", m.Group, m.TransferID)
+				zctx.From(ctx).Info("Joined multicast group", zap.String("group", m.Group.String()))
 				src = prepareMulticast(ctx, control, m.TransferID, conn)
 			} else {
-				_, _ = fmt.Fprintf(os.Stderr, "ready on %s for %x\n", m.Group, m.TransferID)
+				zctx.From(ctx).Info("Ready for multicast", zap.String("group", m.Group.String()))
 			}
 		case receiver.Fallback != nil:
-			_, _ = fmt.Fprintf(os.Stderr, "using HTTP fallback after multicast join failed for %s: %v\n", m.Group, err)
+			zctx.From(ctx).Warn("Multicast join failed, using HTTP fallback")
 		default:
 			return fmt.Errorf("join %s: %w", m.Group, err)
 		}
@@ -206,6 +208,6 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "received %d bytes, sha256:%x\n", m.Size, m.Digest)
+	zctx.From(ctx).Info("Blob received", zap.Int64("bytes", m.Size))
 	return nil
 }

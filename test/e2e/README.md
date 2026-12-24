@@ -35,6 +35,18 @@ These measurements characterize a software bridge on one host. The
 [physical multicast benchmark](https://github.com/go-faster/couch/issues/9)
 tracks cross-host measurements.
 
+## Verify SDK telemetry
+
+Set `COUCH_E2E_COLLECTOR_IMAGE` to a local OpenTelemetry Collector image.
+The test starts the [example collector](../../examples/otel-collector.yaml)
+on the private bridge and checks a mixed multicast and HTTP job for metrics,
+correlated traces and logs, and omission of image and agent identifiers.
+
+```sh
+COUCH_E2E=1 COUCH_E2E_COLLECTOR_IMAGE=otel/opentelemetry-collector:latest \
+  go test -tags=integration -run '^TestTelemetry$' -v -count=1 -timeout=10m ./test/e2e
+```
+
 ## Compare prefetched HTTP and multicast
 
 ```sh

@@ -8,7 +8,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-faster/sdk/zctx"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
 	"github.com/go-faster/couch/internal/coordinator"
+	"github.com/go-faster/couch/internal/telemetry"
 )
 
 const (
@@ -69,6 +74,7 @@ type job struct {
 	delivery *Delivery
 	ctx      context.Context
 	account  *attemptAccounting
+	parent   trace.SpanContext
 }
 
 // Service runs queued image jobs serially and retains recent terminal status.
@@ -101,6 +107,7 @@ func (s *Service) enqueue(ctx context.Context, req Request) (string, error) {
 	entry := &job{
 		status:   Status{ID: id, Phase: Queued, Request: req},
 		prepared: make(chan struct{}),
+		parent:   trace.SpanContextFromContext(ctx),
 	}
 	entry.record = Record{Status: entry.status}
 	s.mu.Lock()
@@ -125,6 +132,13 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	s.started = true
 	s.mu.Unlock()
+	if signals := telemetry.From(ctx); signals != nil {
+		registration, err := signals.ObserveQueue(func() int { return len(s.queue) })
+		if err != nil {
+			return err
+		}
+		defer func() { _ = registration.Unregister() }()
+	}
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -138,10 +152,20 @@ func (s *Service) Run(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) execute(parent context.Context, entry *job) error {
+func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
+	if entry.parent.IsValid() {
+		parent = trace.ContextWithRemoteSpanContext(parent, entry.parent)
+	}
+	parent, span := telemetry.Start(parent, "couch.job")
+	defer func() { telemetry.End(span, retErr) }()
+	parent = zctx.With(parent, zap.String("job_id", entry.status.ID))
 	request := entry.status.Request
 	previous := entry.record.Attempt
 	if previous != nil {
+		if signals := telemetry.From(parent); signals != nil {
+			signals.Recoveries.Add(parent, 1)
+			zctx.From(parent).Info("Recovering interrupted assignment")
+		}
 		if err := waitForExpiry(parent, previous.ExpiresAt); err != nil {
 			return err
 		}
@@ -155,6 +179,7 @@ func (s *Service) execute(parent context.Context, entry *job) error {
 	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
 	account := &attemptAccounting{id: rand.Text(), start: time.Now()}
+	parent = zctx.With(parent, zap.String("attempt_id", account.id))
 	s.mu.Lock()
 	entry.status.Phase = Preparing
 	entry.account = account
@@ -228,6 +253,9 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 	}
 	if err := s.completeRecord(ctx, entry, phase, attempts, jobErr); err != nil {
 		return err
+	}
+	if entry.account != nil {
+		observeAttempt(ctx, attempts[len(attempts)-1])
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

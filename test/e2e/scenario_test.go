@@ -19,10 +19,11 @@ import (
 )
 
 type scenario struct {
-	t      *testing.T
-	lab    *lab
-	dir    string
-	socket string
+	t         *testing.T
+	lab       *lab
+	dir       string
+	socket    string
+	collector string
 }
 
 func newScenario(t *testing.T, lab *lab, name string) *scenario {
@@ -69,7 +70,7 @@ func (s *scenario) startAgents() {
 		args := []string{couchBinary, "agent", "-follow", "-coordinator", s.lab.address, "-id", r.id,
 			"-interface", "eth0", "-containerd-socket", s.socket, "-containerd-namespace", "couch",
 			"-staging-dir", s.dir, "-multicast-idle", "2s"}
-		startNodeProcess(s.t, s.lab.dir, r.node, s.dir, "agent", append(args, tlsFlags(r.id)...)...)
+		s.startCouch(r.node, "agent", append(args, tlsFlags(r.id)...)...)
 	}
 }
 
@@ -82,7 +83,7 @@ func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback b
 	if capFallback {
 		args = append(args, "-limit-fallback")
 	}
-	p := startNodeProcess(s.t, s.lab.dir, s.lab.sender, s.dir, name, append(args, tlsFlags("daemon")...)...)
+	p := s.startCouch(s.lab.sender, name, append(args, tlsFlags("daemon")...)...)
 	waitFor(s.t, 30*time.Second, "Couch mTLS control endpoint", func(ctx context.Context) (bool, error) {
 		_, err := s.status(ctx, s.lab.address+"/v1/jobs/e2e-readiness")
 		if err != nil && strings.Contains(err.Error(), "HTTP 404") {
@@ -91,6 +92,15 @@ func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback b
 		return false, err
 	})
 	return p
+}
+
+func (s *scenario) startCouch(node, name string, args ...string) *nodeProcess {
+	s.t.Helper()
+	if s.collector != "" {
+		args = append([]string{"env", "OTEL_EXPORTER_OTLP_ENDPOINT=" + s.collector,
+			"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf", "OTEL_METRIC_EXPORT_INTERVAL=1000"}, args...)
+	}
+	return startNodeProcess(s.t, s.lab.dir, node, s.dir, name, args...)
 }
 
 func (s *scenario) submit(fromRegistry bool) string {

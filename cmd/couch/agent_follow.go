@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"time"
+
+	"github.com/go-faster/sdk/zctx"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 
 	"github.com/go-faster/couch/internal/jobs"
 )
@@ -28,19 +30,19 @@ func (o agentOptions) followJobs(ctx context.Context, address, id string, timeou
 		case errors.Is(err, jobs.ErrUnauthorized):
 			return err
 		case err != nil:
-			_, _ = fmt.Fprintf(os.Stderr, "discover image job: %v\n", err)
+			zctx.From(ctx).Warn("Job discovery failed")
 		case offer.ID != "":
 			jobURL, err := jobs.JobURL(address, offer.ID)
 			if err != nil {
 				return err
 			}
 			after = offer.Attempt
-			jobCtx, cancel := context.WithDeadline(ctx, offer.ExpiresAt)
-			err = o.receiveJob(jobCtx, jobURL, id, timeout)
+			jobCtx := trace.ContextWithRemoteSpanContext(ctx, offer.Parent)
+			jobCtx = zctx.With(jobCtx, zap.String("job_id", offer.ID), zap.String("attempt_id", offer.Attempt))
+			jobCtx, cancel := context.WithDeadline(jobCtx, offer.ExpiresAt)
+			// A failed job is reported by receiveJob. Keep polling for the next offer.
+			_ = o.receiveJob(jobCtx, jobURL, id, timeout)
 			cancel()
-			if err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "receive job %s: %v\n", offer.ID, err)
-			}
 		}
 		timer.Reset(500 * time.Millisecond)
 	}

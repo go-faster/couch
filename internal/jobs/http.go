@@ -8,6 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/go-faster/couch/internal/mtls"
 )
 
@@ -23,9 +26,10 @@ type submittedJob struct {
 
 // Offer describes the currently active attempt for an authenticated agent.
 type Offer struct {
-	ID        string    `json:"id"`
-	Attempt   string    `json:"attempt"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID        string            `json:"id"`
+	Attempt   string            `json:"attempt"`
+	ExpiresAt time.Time         `json:"expires_at"`
+	Parent    trace.SpanContext `json:"-"`
 }
 
 // Handler serves job submissions, status, and active image transfers.
@@ -48,7 +52,8 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	id, err := s.enqueue(r.Context(), req)
+	ctx := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	id, err := s.enqueue(ctx, req)
 	if errors.Is(err, errQueueFull) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -92,6 +97,7 @@ func (s *Service) nextJob(w http.ResponseWriter, r *http.Request) {
 	}
 	expires, _ := entry.ctx.Deadline()
 	offer := Offer{ID: entry.status.ID, Attempt: entry.attempt, ExpiresAt: expires}
+	propagation.TraceContext{}.Inject(entry.ctx, propagation.HeaderCarrier(w.Header()))
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, offer)
 }
