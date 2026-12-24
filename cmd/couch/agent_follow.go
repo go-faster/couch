@@ -13,6 +13,11 @@ import (
 )
 
 func (o agentOptions) followJobs(ctx context.Context, address, id string, timeout time.Duration) error {
+	stop, err := o.startHeartbeat(ctx, address, id)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	client := jobs.Client{HTTP: o.httpClient}
 	var after string
 	timer := time.NewTimer(0)

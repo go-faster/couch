@@ -27,6 +27,7 @@ import (
 )
 
 type imageSource struct {
+	fleet         *distributorFleet
 	store         *containerdstore.Store
 	registry      containerdstore.Registry
 	group         netip.AddrPort
@@ -37,6 +38,9 @@ type imageSource struct {
 }
 
 func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Delivery, retErr error) {
+	if err := s.fleet.authorize(req.Agents, req.Registry); err != nil {
+		return nil, err
+	}
 	platform, err := platforms.Parse(req.Platform)
 	if err != nil {
 		return nil, fmt.Errorf("parse image platform: %w", err)
@@ -73,7 +77,7 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	if s.limitFallback {
 		limiter = s.sender.newLimiter()
 	}
-	delivery, err := newImageDelivery(plan, req.Agents, s.store, limiter)
+	delivery, err := newImageDelivery(plan, req.Agents, s.store, limiter, s.fleet)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +103,7 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 }
 
 type imageDelivery struct {
+	fleet   *distributorFleet
 	plan    imageplan.Plan
 	store   *containerdstore.Store
 	handler http.Handler
@@ -112,7 +117,7 @@ type imageSession struct {
 	start   chan struct{}
 }
 
-func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter) (*imageDelivery, error) {
+func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter, fleet *distributorFleet) (*imageDelivery, error) {
 	var data bytes.Buffer
 	if err := plan.Write(&data); err != nil {
 		return nil, err
@@ -136,7 +141,11 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		}
 		path := imageplan.TransferPath(m.TransferID)
 		start := make(chan struct{})
-		handler := http.StripPrefix(path, session.Handler(imageBlobHandler(store, m, limiter)))
+		var repair http.Handler
+		if fleet == nil || fleet.roles.Seed {
+			repair = imageBlobHandler(store, m, limiter)
+		}
+		handler := http.StripPrefix(path, session.Handler(repair))
 		mux.HandleFunc(path+"/", func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-start:
@@ -147,6 +156,7 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		sessions = append(sessions, imageSession{control: session, start: start})
 	}
 	delivery := &imageDelivery{
+		fleet:   fleet,
 		plan:    plan,
 		store:   store,
 		handler: mux,
@@ -193,7 +203,7 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 	socket := multicastSender{options: sender, group: d.plan.Transfers[0].Group}
 	defer socket.close()
 	probeCtx, span := telemetry.Start(ctx, "couch.channel.probe")
-	err := d.channel.Run(probeCtx, wait.Ready, socket.probe)
+	err := d.probe(probeCtx, wait.Ready, socket.group, socket.probe)
 	telemetry.End(span, err)
 	if err != nil {
 		return err

@@ -16,8 +16,19 @@ import (
 
 // ChannelPreparation reports cache misses in plan order and local group membership.
 type ChannelPreparation struct {
-	Missing []bool `json:"missing"`
-	Joined  bool   `json:"joined"`
+	Missing     []bool `json:"missing"`
+	Joined      bool   `json:"joined"`
+	Interface   string `json:"interface,omitempty"`
+	Network     string `json:"network,omitempty"`
+	joinedAfter uint32
+}
+
+// PathResult describes a joined receiver's outcome for a sent challenge.
+type PathResult struct {
+	Receiver  string
+	Interface string
+	Network   string
+	Reached   bool
 }
 
 // ChannelProbe negotiates one multicast path for an image job.
@@ -63,6 +74,26 @@ func (p *ChannelProbe) Run(ctx context.Context, timeout time.Duration, send func
 // StatusReport returns the readiness report for this channel.
 func (p *ChannelProbe) StatusReport() StatusReport {
 	return p.session.StatusReport()
+}
+
+// PathResults excludes cached, disabled, late and untested receivers.
+func (p *ChannelProbe) PathResults() []PathResult {
+	s := p.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.phase != Finished || s.probesSent == 0 {
+		return nil
+	}
+	var results []PathResult
+	for i, prep := range p.preparations {
+		if prep.Joined && prep.joinedAfter < s.lastProbeSent {
+			agent := s.agents[i]
+			results = append(results, PathResult{
+				Receiver: agent.ID, Interface: prep.Interface, Network: prep.Network, Reached: agent.ProbeReceived,
+			})
+		}
+	}
+	return results
 }
 
 // Dispatch selects transport for one blob after the channel probe completes.
@@ -140,8 +171,10 @@ func (p *ChannelProbe) register(index int, prep ChannelPreparation) bool {
 	}
 	old := p.preparations[index]
 	if old.Missing != nil {
-		return old.Joined == prep.Joined && slices.Equal(old.Missing, prep.Missing)
+		return old.Joined == prep.Joined && old.Interface == prep.Interface &&
+			old.Network == prep.Network && slices.Equal(old.Missing, prep.Missing)
 	}
+	prep.joinedAfter = s.probeAttempts
 	p.preparations[index] = prep
 	if prep.Joined {
 		s.markReadyLocked(index)

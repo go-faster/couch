@@ -107,6 +107,14 @@ func TestChannelProbe(t *testing.T) {
 				}))
 				require.Equal(t, tt.wantElapsed, time.Since(start))
 				require.Equal(t, tt.wantSent, p.StatusReport().ProbesSent)
+				var wantPaths []PathResult
+				if tt.wantSent != 0 {
+					wantPaths = append(wantPaths, PathResult{Receiver: "alice", Reached: tt.ackAlice})
+					if !tt.lateBob && tt.bob.Joined {
+						wantPaths = append(wantPaths, PathResult{Receiver: "bob"})
+					}
+				}
+				require.Equal(t, wantPaths, p.PathResults())
 				require.Equal(t, decision{fallback: !tt.ackAlice}, <-a)
 				if tt.lateBob {
 					b = prepare(bob, tt.bob)

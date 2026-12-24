@@ -52,6 +52,8 @@ Image jobs probe the multicast channel once. Receivers that confirm the
 probe share subsequent blob casts. Other receivers use HTTP immediately.
 Use `couch agent -follow` with mTLS to receive jobs continuously.
 See the [containerd walkthrough](examples/containerd-image.md).
+Use the [fleet policy](examples/fleet.md) to authorize node roles and inspect
+directed multicast paths.
 For metrics, traces, and structured logs, see [Couch telemetry](examples/telemetry.md).
 
 ## Protocol

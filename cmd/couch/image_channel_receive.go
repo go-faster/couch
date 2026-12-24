@@ -27,7 +27,9 @@ func (o agentOptions) prepareImageChannel(ctx context.Context, address, id strin
 	if err != nil {
 		return nil, err
 	}
-	prep := coordinator.ChannelPreparation{Missing: make([]bool, len(plan.Transfers))}
+	prep := coordinator.ChannelPreparation{
+		Missing: make([]bool, len(plan.Transfers)), Interface: o.interfaceName, Network: o.network,
+	}
 	for i, m := range plan.Transfers {
 		present, err := store.Has(ctx, m.Digest, m.Size)
 		if err != nil {

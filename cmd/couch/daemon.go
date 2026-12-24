@@ -33,6 +33,8 @@ func daemon(ctx context.Context, args []string) error {
 	journalNamespace := flags.String("kube-namespace", "", "namespace of the Kubernetes job journal")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for the job journal (defaults to in-cluster credentials)")
 	var source imageSource
+	var fleetConfig fleetOptions
+	fleetConfig.flags(flags)
 	flags.BoolVar(&source.limitFallback, "limit-fallback", false, "share the payload rate limit across multicast and HTTP fallback")
 	var tlsFiles mtls.Files
 	tlsFlags(flags, &tlsFiles)
@@ -74,6 +76,17 @@ func daemon(ctx context.Context, args []string) error {
 	defer func() { _ = store.Close() }()
 	source.store = store
 
+	var tlsConfig *tls.Config
+	if tlsFiles.Enabled() {
+		tlsConfig, err = tlsFiles.Server()
+		if err != nil {
+			return err
+		}
+	}
+	source.fleet, err = fleetConfig.configure(tlsConfig, source.sender)
+	if err != nil {
+		return err
+	}
 	service := jobs.New(*jobTimeout, source.prepare)
 	if *journalName != "" {
 		journal, err := jobskube.Open(*kubeconfig, *journalNamespace, *journalName)
@@ -87,16 +100,14 @@ func daemon(ctx context.Context, args []string) error {
 	} else if *journalNamespace != "" || *kubeconfig != "" {
 		return errors.New("kube-namespace and kubeconfig require kube-journal")
 	}
-	var tlsConfig *tls.Config
 	handler := service.Handler()
+	if source.fleet != nil {
+		handler = source.fleet.registry.Handler(handler)
+	}
 	if signals := telemetry.From(ctx); signals != nil {
 		handler = signals.HTTP(handler)
 	}
-	if tlsFiles.Enabled() {
-		tlsConfig, err = tlsFiles.Server()
-		if err != nil {
-			return err
-		}
+	if tlsConfig != nil {
 		handler = mtls.Authenticate(handler)
 	}
 	var lc net.ListenConfig
