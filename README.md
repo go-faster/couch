@@ -77,6 +77,12 @@ enable HTTP repair and `-multicast-idle` to adjust when it begins.
 
 ## Planner and development
 
+The [shared subscription model](planner/subscriptions.go) groups authorized
+jobs by scoped blob digest. It derives missing receivers from verified cache
+inventory and tracks runtime registration for each job independently.
+The [three-image test](planner/subscriptions_test.go) turns nine layer
+references into five tasks and feeds them to the planner.
+
 The standalone [blob planner](planner/) computes deterministic assignments
 from verified caches, observed paths, and bandwidth, slot, and channel
 budgets. Its tests model overlapping coverage and distributor failure and
