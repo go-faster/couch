@@ -1,6 +1,6 @@
 # Keep the job queue across coordinator restarts
 
-Apply [the journal and RBAC example](kubernetes-journal.yaml) to a test cluster.
+Apply [the journal and RBAC example](../examples/kubernetes-journal.yaml) to a test cluster.
 Point a single Couch daemon at the dedicated ConfigMap.
 
 ```sh

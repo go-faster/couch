@@ -62,4 +62,5 @@ Keep coordination and transfers format-independent. Artifact resolution,
 storage backends, and installation belong in optional integrations.
 
 See [README.md](README.md) for the current CLI, wire format, and roadmap.
+Keep guides in `docs/` and runnable configurations in `examples/`.
 Local planning notes may be available in `_ref/rnd.md` and `_ref/test.md`.

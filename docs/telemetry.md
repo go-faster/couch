@@ -6,7 +6,7 @@ Set `OTEL_SERVICE_NAME` to override the name.
 
 ## Local collector
 
-Start an OpenTelemetry Collector with the [example configuration](otel-collector.yaml).
+Start an OpenTelemetry Collector with the [example configuration](../examples/otel-collector.yaml).
 It prints received signals and listens on loopback.
 
 ```sh
