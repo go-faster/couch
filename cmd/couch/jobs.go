@@ -52,7 +52,19 @@ func submit(ctx context.Context, args []string) error {
 }
 
 func jobStatus(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("couch status", flag.ContinueOnError)
+	return jobCommand(ctx, args, false)
+}
+
+func cancelJob(ctx context.Context, args []string) error {
+	return jobCommand(ctx, args, true)
+}
+
+func jobCommand(ctx context.Context, args []string, remove bool) error {
+	command := "status"
+	if remove {
+		command = "cancel"
+	}
+	flags := flag.NewFlagSet("couch "+command, flag.ContinueOnError)
 	job := flags.String("job", "", "job URL printed by couch submit")
 	var tlsFiles mtls.Files
 	tlsFlags(flags, &tlsFiles)
@@ -60,7 +72,7 @@ func jobStatus(ctx context.Context, args []string) error {
 		return err
 	}
 	if flags.NArg() != 0 || *job == "" {
-		return errors.New("status requires -job")
+		return fmt.Errorf("%s requires -job", command)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -68,5 +80,9 @@ func jobStatus(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return (jobs.Client{HTTP: client}).WriteStatus(ctx, *job, os.Stdout)
+	c := jobs.Client{HTTP: client}
+	if remove {
+		return c.Cancel(ctx, *job)
+	}
+	return c.WriteStatus(ctx, *job, os.Stdout)
 }

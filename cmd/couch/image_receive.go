@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
 
 	"github.com/go-faster/sdk/zctx"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.uber.org/zap"
@@ -65,12 +67,16 @@ func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout
 		defer channel.close()
 		receive.channel = channel
 	}
+	var failures []error
 	for i := range plan.Transfers {
 		if err := receive.blob(leaseCtx, plan, i, store); err != nil {
-			return err
+			if len(plan.Registrations) == 0 || ctx.Err() != nil {
+				return err
+			}
+			failures = append(failures, err)
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 type imageReceiver struct {
@@ -103,7 +109,7 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 		return err
 	}
 	// Wait for the previous sessions before spending this blob's timeout.
-	announced, err := control.Manifest(ctx)
+	announced, err := r.announcement(ctx, control, m, len(plan.Registrations) != 0)
 	if err != nil {
 		return fmt.Errorf("wait for image blob sha256:%x: %w", m.Digest, err)
 	}
@@ -117,8 +123,10 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 		r.options.fallbackURL = endpoint
 	}
 	receiveErr := r.options.receiveBlob(transferCtx, m, control, store, r.channel)
-	if receiveErr == nil && i == len(plan.Transfers)-1 {
-		receiveErr = store.RegisterImage(transferCtx, plan.Name, plan.Target())
+	if receiveErr == nil {
+		receiveErr = plan.Register(i, func(name string, target ocispec.Descriptor) error {
+			return store.RegisterImage(transferCtx, name, target)
+		})
 	}
 	if err := reportTransfer(ctx, control, m, receiveErr); err != nil {
 		return fmt.Errorf("receive image blob sha256:%x: %w", m.Digest, err)

@@ -32,6 +32,7 @@ const (
 	Running   Phase = "running"
 	Complete  Phase = "complete"
 	Failed    Phase = "failed"
+	Canceled  Phase = "canceled"
 )
 
 // Status describes a job and its blob sessions.
@@ -55,6 +56,7 @@ type Delivery struct {
 	Run           func() error
 	Reports       func() []coordinator.StatusReport
 	ChannelReport func() coordinator.StatusReport
+	Outcome       func() error
 	Close         func() error
 }
 
@@ -76,6 +78,7 @@ type job struct {
 	ctx      context.Context
 	account  *attemptAccounting
 	parent   trace.SpanContext
+	cancel   context.CancelFunc
 }
 
 // Service runs queued image jobs serially and retains recent terminal status.
@@ -87,12 +90,16 @@ type Service struct {
 	journalMu sync.Mutex
 	pending   *job
 	recover   chan struct{}
+	window    time.Duration
+	shared    func(context.Context, []Submission) (*BatchDelivery, error)
 
-	mu      sync.Mutex
-	started bool
-	jobs    map[string]*job
-	active  *job
-	history []string
+	mu        sync.Mutex
+	started   bool
+	jobs      map[string]*job
+	active    *job
+	batch     []*job
+	stopBatch context.CancelFunc
+	history   []string
 }
 
 // New constructs a service with a deadline for each active job.
@@ -130,6 +137,10 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-s.recover:
 			s.retryAdmission(ctx)
 		case entry := <-s.queue:
+			if s.shared != nil {
+				s.runShared(ctx, entry)
+				continue
+			}
 			if err := s.execute(ctx, entry); err != nil && ctx.Err() == nil {
 				return err
 			}
@@ -252,6 +263,12 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 	if jobErr != nil {
 		phase = Failed
 	}
+	s.mu.Lock()
+	if entry.status.Phase == Canceled {
+		phase = Canceled
+		jobErr = nil
+	}
+	s.mu.Unlock()
 	attempts := entry.record.Status.Attempts
 	channel := entry.delivery.channelProbe()
 	if entry.account != nil {
@@ -268,13 +285,16 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 	entry.delivery = nil
 	entry.ctx = nil
 	entry.account = nil
+	entry.cancel = nil
 	if s.active == entry {
 		s.active = nil
 	}
 	entry.status.Transfers = reports
 	entry.status.ChannelProbe = channel
 	entry.status.Attempts = attempts
-	entry.status.Phase = phase
+	if entry.status.Phase != Canceled {
+		entry.status.Phase = phase
+	}
 	if jobErr != nil {
 		entry.status.Error = jobErr.Error()
 	}

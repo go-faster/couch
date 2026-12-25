@@ -35,6 +35,23 @@ These measurements characterize a software bridge on one host. The
 [physical multicast benchmark](https://github.com/go-faster/couch/issues/9)
 tracks cross-host measurements.
 
+## Shared layers across three images
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestSharedImageDelivery$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+The four-node lab builds three runnable images from a common two-layer
+parent. A targets receivers 1 and 2, B targets receiver 2, and C targets
+receiver 3. The cold run checks nine layer references, five layer GETs and
+five casts. Configs and manifests are counted separately. The test starts
+every requested image and checks that unrelated images are absent.
+
+The other runs cover a prewarmed receiver, cancellation before dispatch,
+a late subscriber, a truncated registry response and a blocked multicast
+path. Each run reports GETs, bytes, casts and repair by digest, along with
+elapsed time from submission through the runtime check.
+
 ## Verify SDK telemetry
 
 Set `COUCH_E2E_COLLECTOR_IMAGE` to a local OpenTelemetry Collector image.

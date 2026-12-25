@@ -54,6 +54,8 @@ func run(ctx context.Context, args []string) error {
 		return submit(ctx, args[1:])
 	case "status":
 		return jobStatus(ctx, args[1:])
+	case "cancel":
+		return cancelJob(ctx, args[1:])
 	case "version", "--version":
 		v := version
 		if v == "" {
@@ -72,7 +74,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|agent|prepare|distributor|coordinator|serve|version> [flags]")
+	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|cancel|agent|prepare|distributor|coordinator|serve|version> [flags]")
 }
 
 func interfaceByName(name string) (*net.Interface, error) {

@@ -36,10 +36,17 @@ type ChannelProbe struct {
 	session      *Session
 	preparations []ChannelPreparation
 	blobs        int
+	positions    [][]int
 }
 
 // NewChannelProbe registers the fixed targets and their inventory size.
 func NewChannelProbe(id protocol.TransferID, group netip.AddrPort, targets []string, blobs int) (*ChannelProbe, error) {
+	return NewProjectedChannelProbe(id, group, targets, blobs, nil)
+}
+
+// NewProjectedChannelProbe maps each receiver's private transfer order into
+// the shared channel inventory. An absent projection means the whole plan.
+func NewProjectedChannelProbe(id protocol.TransferID, group netip.AddrPort, targets []string, blobs int, positions map[string][]int) (*ChannelProbe, error) {
 	if id == (protocol.TransferID{}) || blobs <= 0 {
 		return nil, errors.New("channel probe requires an ID and at least one blob")
 	}
@@ -47,7 +54,26 @@ func NewChannelProbe(id protocol.TransferID, group netip.AddrPort, targets []str
 	if err != nil {
 		return nil, err
 	}
-	return &ChannelProbe{session: s, preparations: make([]ChannelPreparation, len(targets)), blobs: blobs}, nil
+	p := &ChannelProbe{
+		session: s, preparations: make([]ChannelPreparation, len(targets)), blobs: blobs,
+		positions: make([][]int, len(targets)),
+	}
+	for i, target := range targets {
+		if positions == nil {
+			continue
+		}
+		order := positions[target]
+		if len(order) == 0 || !slices.IsSorted(order) || order[0] < 0 || order[len(order)-1] >= blobs {
+			return nil, errors.New("invalid channel inventory projection")
+		}
+		for j := 1; j < len(order); j++ {
+			if order[j] == order[j-1] {
+				return nil, errors.New("duplicate channel inventory position")
+			}
+		}
+		p.positions[i] = slices.Clone(order)
+	}
+	return p, nil
 }
 
 // Run probes once and releases receivers to their confirmed delivery paths.
@@ -76,6 +102,23 @@ func (p *ChannelProbe) StatusReport() StatusReport {
 	return p.session.StatusReport()
 }
 
+// Cached reports a verified cache hit declared in the receiver's inventory.
+func (p *ChannelProbe) Cached(blob int, agent string) bool {
+	s := p.session
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index, ok := s.byID[agent]
+	if !ok || blob < 0 || blob >= len(p.preparations[index].Missing) {
+		return false
+	}
+	if order := p.positions[index]; order != nil {
+		if _, ok := slices.BinarySearch(order, blob); !ok {
+			return false
+		}
+	}
+	return !p.preparations[index].Missing[blob]
+}
+
 // PathResults includes confirmed challenges even if the readiness request
 // raced the send. Only infer a miss if readiness preceded a successful send.
 func (p *ChannelProbe) PathResults() []PathResult {
@@ -99,11 +142,24 @@ func (p *ChannelProbe) PathResults() []PathResult {
 
 // Dispatch selects transport for one blob after the channel probe completes.
 func (p *ChannelProbe) Dispatch(blob int) Dispatch {
+	return p.DispatchTo(blob, nil)
+}
+
+// DispatchTo excludes subscriptions canceled after the initial probe.
+func (p *ChannelProbe) DispatchTo(blob int, eligible func(string) bool) Dispatch {
 	s := p.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pending := false
 	for i, agent := range s.agents {
+		if eligible != nil && !eligible(agent.ID) {
+			continue
+		}
+		if p.positions[i] != nil {
+			if _, ok := slices.BinarySearch(p.positions[i], blob); !ok {
+				continue
+			}
+		}
 		missing := p.preparations[i].Missing
 		if blob >= 0 && blob < len(missing) && !missing[blob] {
 			continue
@@ -138,10 +194,21 @@ func (p *ChannelProbe) prepare(w http.ResponseWriter, r *http.Request) {
 	const limit = 64 << 10
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var prep ChannelPreparation
-	if err != nil || json.Unmarshal(data, &prep) != nil || len(prep.Missing) != p.blobs ||
+	count := p.blobs
+	if p.positions[index] != nil {
+		count = len(p.positions[index])
+	}
+	if err != nil || json.Unmarshal(data, &prep) != nil || len(prep.Missing) != count ||
 		(prep.Joined && !slices.Contains(prep.Missing, true)) {
 		http.Error(w, "invalid channel preparation", http.StatusBadRequest)
 		return
+	}
+	if order := p.positions[index]; order != nil {
+		missing := make([]bool, p.blobs)
+		for i, pos := range order {
+			missing[pos] = prep.Missing[i]
+		}
+		prep.Missing = missing
 	}
 	if !p.register(index, prep) {
 		http.Error(w, "agent changed channel preparation", http.StatusConflict)

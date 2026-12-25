@@ -37,6 +37,9 @@ func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+jobsPath, s.submit)
 	mux.HandleFunc("GET "+jobsPath+"/{id}", s.getStatus)
+	if s.shared != nil {
+		mux.HandleFunc("DELETE "+jobsPath+"/{id}", s.cancelJob)
+	}
 	mux.HandleFunc("GET "+agentPath+"/{agent}/job", s.nextJob)
 	mux.HandleFunc(jobsPath+"/{id}"+deliveryPath+"/{path...}", s.serveDelivery)
 	mux.HandleFunc(jobsPath+"/{id}/attempts/{attempt}"+deliveryPath+"/{path...}", s.serveDelivery)
@@ -98,6 +101,12 @@ func (s *Service) nextJob(w http.ResponseWriter, r *http.Request) {
 	after := r.URL.Query().Get("after")
 	s.mu.Lock()
 	entry := s.active
+	for _, candidate := range s.batch {
+		if candidate.status.Phase == Running && slices.Contains(candidate.status.Request.Agents, id) {
+			entry = candidate
+			break
+		}
+	}
 	if entry == nil || entry.attempt == after || entry.ctx.Err() != nil ||
 		!slices.Contains(entry.status.Request.Agents, id) {
 		s.mu.Unlock()

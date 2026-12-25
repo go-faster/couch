@@ -56,8 +56,7 @@ The [source adapter](../internal/containerdstore/registry.go) exposes the
 pinned platform graph through `ResolveRegistryImage` before downloading
 layers. `FetchBlob` stages one selected descriptor. Within a store, requests
 with the same scope, repository, credentials and descriptor share one active
-download. Each caller holds its own containerd lease. The daemon uses this
-adapter for serial image jobs.
+download. Each caller holds its own containerd lease.
 
 For an authenticated registry, configure a single HTTPS registry host and
 pass `-registry-user` and `-registry-password-file` to the daemon.
@@ -86,6 +85,24 @@ Use the operator certificate with `couch submit` and `couch status` and pass
 the same three TLS flags. The agent polls for its active assignment and uses
 the same client identity for control and HTTP fallback. Bulk UDP remains
 plaintext.
+
+## Share layers across image jobs
+
+Add `-coalesce-window 500ms` to the mTLS daemon command. This selects the
+in-memory scheduler for one distributor. Submit each image normally with
+`couch submit -registry` and keep its job URL. The daemon groups up to 16 jobs
+per window. A later submission joins the next wave and can reuse the sender's
+verified content.
+
+Each agent receives only the descriptors for its requested images. The daemon
+probes the channel once per wave and stages up to two blobs concurrently.
+Agents register each image after receiving its manifest and dependencies.
+Use `couch cancel -job <url>` with the operator TLS flags to cancel one
+subscription. A cast already underway may finish for other subscribers.
+
+In shared mode, `couch status` includes the digest, transfer ID and per-agent
+cache hits. Count each transfer ID once across jobs to measure physical casts.
+The [lab](../test/e2e/README.md) checks those counts against registry reads.
 
 ## Read delivery accounting
 

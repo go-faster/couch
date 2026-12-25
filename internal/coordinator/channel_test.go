@@ -13,6 +13,46 @@ import (
 	"github.com/go-faster/couch/internal/protocol"
 )
 
+func TestProjectedInventory(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		id := protocol.TransferID{1}
+		group := netip.MustParseAddrPort("239.255.42.99:5000")
+		targets := []string{"alice", "bob"}
+		p, err := NewProjectedChannelProbe(id, group, targets, 3, map[string][]int{
+			"alice": {0, 2}, "bob": {1, 2},
+		})
+		require.NoError(t, err)
+		client := &http.Client{Transport: inProcessTransport{handler: p.Handler()}}
+		alice, err := NewClient("http://coordinator.test", "alice", client)
+		require.NoError(t, err)
+		bob, err := NewClient("http://coordinator.test", "bob", client)
+		require.NoError(t, err)
+		_, err = alice.PrepareChannel(t.Context(), id, ChannelPreparation{Missing: []bool{true, true, true}})
+		require.Error(t, err)
+		done := make(chan error, 2)
+		go func() {
+			_, err := alice.PrepareChannel(t.Context(), id, ChannelPreparation{Joined: true, Missing: []bool{true, false}})
+			done <- err
+		}()
+		go func() {
+			_, err := bob.PrepareChannel(t.Context(), id, ChannelPreparation{Missing: []bool{true, true}})
+			done <- err
+		}()
+		synctest.Wait()
+		require.NoError(t, p.Run(t.Context(), time.Second, alice.ReportProbe))
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+		require.Equal(t, CastMulticast, p.Dispatch(0))
+		require.Equal(t, UseFallback, p.Dispatch(1))
+		require.Equal(t, UseFallback, p.Dispatch(2))
+		require.True(t, p.Cached(2, "alice"))
+		require.False(t, p.Cached(1, "alice"))
+		require.Equal(t, AwaitCached, p.DispatchTo(0, func(id string) bool { return id == "bob" }))
+	})
+}
+
 func TestConfirmationAfterLastSend(t *testing.T) {
 	t.Parallel()
 

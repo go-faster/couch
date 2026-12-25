@@ -55,6 +55,7 @@ type lab struct {
 	ip        string
 	receivers []receiver
 	registry  string
+	endpoint  string
 	origin    string
 	address   string
 	image     string
@@ -93,6 +94,7 @@ func newLab(t *testing.T, receivers int) *lab {
 	mustCommand(t, "docker", "network", "create", name)
 	cleanupCommand(t, "docker", "network", "rm", name)
 	registryEndpoint := l.startRegistry(t)
+	l.endpoint = registryEndpoint
 	l.startCluster(t)
 	l.image, l.platform = l.publishImage(t, registryEndpoint)
 	l.install(t)
@@ -241,13 +243,26 @@ func (l *lab) copyFile(t *testing.T, node, name string) {
 }
 
 func (l *lab) registryBytes(t *testing.T) uint64 {
+	var count uint64
+	for _, report := range l.registryReads(t) {
+		count += report.Bytes
+	}
+	return count
+}
+
+type registryRead struct {
+	Gets  int    `json:"gets"`
+	Bytes uint64 `json:"bytes"`
+}
+
+func (l *lab) registryReads(t *testing.T) map[string]registryRead {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	logs, err := exec.CommandContext(ctx, "docker", "logs", l.registry).CombinedOutput()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(l.dir, "registry.log"), logs, 0o600))
-	var count uint64
+	reads := make(map[string]registryRead)
 	for line := range bytes.SplitSeq(logs, []byte("\n")) {
 		var entry struct {
 			Method  string `json:"http.request.method"`
@@ -257,8 +272,12 @@ func (l *lab) registryBytes(t *testing.T) uint64 {
 		}
 		if json.Unmarshal(line, &entry) == nil && entry.Method == "GET" && strings.HasPrefix(entry.URI, "/v2/sample/") &&
 			(entry.Status == 200 || entry.Status == 206) {
-			count += entry.Written
+			digest := entry.URI[strings.LastIndexByte(entry.URI, '/')+1:]
+			read := reads[digest]
+			read.Gets++
+			read.Bytes += entry.Written
+			reads[digest] = read
 		}
 	}
-	return count
+	return reads
 }
