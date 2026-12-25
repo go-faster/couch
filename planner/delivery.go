@@ -28,24 +28,41 @@ func (d Delivery) satisfied(nodes map[string]Node) bool {
 }
 
 type deliveryState struct {
-	delivery Delivery
-	running  bool
+	delivery  Delivery
+	running   bool
+	recovered bool
+	stopping  bool
 }
 
 // ErrStaleDelivery indicates a superseded, expired or mismatched reservation.
 var ErrStaleDelivery = errors.New("delivery is no longer active")
 
+// ErrUnverifiedDelivery means a recovered lease still owns its receivers,
+// but the current inventory cannot confirm its source or channel.
+var ErrUnverifiedDelivery = errors.New("cannot verify recovered delivery")
+
 // Start transitions a prepared delivery to running. Only the first caller
 // gets true and may start the cast.
 func (s *Scheduler) Start(now time.Time, d Delivery) (bool, error) {
+	return s.StartVerified(now, d, nil)
+}
+
+// StartVerified also accepts fresh source inventory for a recovered preparation.
+func (s *Scheduler) StartVerified(now time.Time, d Delivery, sources []Blob) (bool, error) {
 	s.queue.subs.mu.Lock()
 	defer s.queue.subs.mu.Unlock()
 	if !s.matches(now, d) {
 		return false, ErrStaleDelivery
 	}
 	state := s.active[d.Generation]
+	if state.stopping {
+		return false, ErrStaleDelivery
+	}
 	if state.running {
 		return false, nil
+	}
+	if state.recovered && !slices.Contains(sources, d.Blob) {
+		return false, ErrUnverifiedDelivery
 	}
 	state.running = true
 	s.active[d.Generation] = state
@@ -73,8 +90,8 @@ func (s *Scheduler) matches(now time.Time, d Delivery) bool {
 		a.ExpiresAt.Equal(d.ExpiresAt) && slices.Equal(a.Receivers, d.Receivers)
 }
 
-// Cancel detaches a job. A cast with a newly unauthorized target must stop
-// as a unit. The next pass can assign its remaining eligible receivers.
+// Cancel detaches a job. A running cast with a newly unauthorized target
+// keeps its reservations until Finish acknowledges the stop or it expires.
 func (s *Scheduler) Cancel(now time.Time, id string) (Release, []Delivery) {
 	q := s.queue
 	q.subs.mu.Lock()
@@ -83,13 +100,24 @@ func (s *Scheduler) Cancel(now time.Time, id string) (Release, []Delivery) {
 	q.remove(now, id, &release)
 	var stopped []Delivery
 	for _, generation := range slices.Sorted(maps.Keys(s.active)) {
-		d := s.active[generation].delivery
-		if !s.authorized(now, d) {
-			stopped = append(stopped, d)
-			delete(s.active, generation)
+		state := s.active[generation]
+		d := state.delivery
+		if !state.stopping && !s.authorized(now, d) {
+			stopped = append(stopped, d.clone())
+			s.stopDelivery(now, state)
 		}
 	}
 	return release, stopped
+}
+
+func (s *Scheduler) stopDelivery(now time.Time, state deliveryState) {
+	d := state.delivery
+	if !state.running || !now.Before(d.ExpiresAt) {
+		delete(s.active, d.Generation)
+		return
+	}
+	state.stopping = true
+	s.active[d.Generation] = state
 }
 
 func (s *Scheduler) authorized(now time.Time, d Delivery) bool {

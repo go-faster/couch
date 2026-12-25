@@ -43,7 +43,30 @@ has its own attempt ID and counters. Detailed receiver and transfer reports
 stay in the running daemon. Configure credentials separately on the daemon
 and agents.
 
-The backend integration test accepts a kubeconfig for a disposable cluster.
+## Shared scheduler
+
+The [scheduler library](../internal/jobskube/scheduler.go) uses a dedicated
+ConfigMap per source locality. Open it with `jobskube.OpenScheduler` and the
+same queue limits, source and ingress budget on every restart. The serial
+daemon and the shared scheduler require separate journals.
+
+Submit authorized jobs through `Subscribe`. A [driver](../internal/jobskube/reconcile.go)
+can run the reconciliation loop with `Run`. Its first observation includes
+the recovered fetches and casts. Check node state against their generations,
+report finished attempts and supply fresh verified inventory. Call `Notify`
+when inventory or results change. The loop also wakes on queue and lease
+deadlines.
+
+Apply cancellations and evictions before new commands. Check `Start` with
+fresh source inventory before casting. Only the first successful transition
+returns true. After a lost command response, inspect the existing generation.
+Canceled fetches and running casts retain their reservations until the node
+acknowledges the stop or the lease expires. Report those acknowledgments in
+`StoppedFetches` and `Finished`. The scheduler replays pending stops on
+restart. Reopen the journal after an unconfirmed write to recover the
+authoritative state.
+
+The integration tests accept a kubeconfig for a disposable cluster.
 
 ```sh
 COUCH_TEST_KUBECONFIG=./test.kubeconfig go test -race -tags=integration ./internal/jobskube

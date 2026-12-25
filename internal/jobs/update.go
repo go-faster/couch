@@ -12,9 +12,22 @@ import (
 // within one scheduling authority. Mutate may run again on a fresh snapshot
 // after a conflict and must have no external effects.
 func UpdateJournal(ctx context.Context, journal Journal, mutate func(*Checkpoint) error) error {
+	_, err := CommitJournal(ctx, journal, mutate)
+	return err
+}
+
+// CommitJournal returns the exact confirmed commit ID to the scheduling owner.
+func CommitJournal(ctx context.Context, journal Journal, mutate func(*Checkpoint) error) (string, error) {
+	commit := rand.Text()
+	if err := commitJournal(ctx, journal, commit, mutate); err != nil {
+		return "", err
+	}
+	return commit, nil
+}
+
+func commitJournal(ctx context.Context, journal Journal, commit string, mutate func(*Checkpoint) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	commit := rand.Text()
 	var (
 		pending bool
 		version string

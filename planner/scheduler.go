@@ -21,8 +21,9 @@ type Source struct {
 // Scheduler owns acquisitions and delivery reservations for one source.
 // Callers supply time, authorized subscriptions and verified inventory.
 type Scheduler struct {
-	queue  *Queue
-	active map[uint64]deliveryState
+	queue   *Queue
+	ingress Budget
+	active  map[uint64]deliveryState
 }
 
 // NewScheduler bounds concurrent acquisitions by both the staging queue and
@@ -40,7 +41,8 @@ func NewScheduler(config QueueConfig, source Source, ingress Budget) (*Scheduler
 	}
 	q.config.MaxFetches = int(min(uint64(config.MaxFetches), uint64(ingress.Slots), ingress.BitsPerSecond/source.Rate))
 	q.source = source
-	return &Scheduler{queue: q, active: make(map[uint64]deliveryState)}, nil
+	q.stopping = make(map[Blob]Fetch)
+	return &Scheduler{queue: q, ingress: ingress, active: make(map[uint64]deliveryState)}, nil
 }
 
 // Subscribe attaches a job without changing any prepared or running cast.
@@ -62,6 +64,17 @@ func (s *Scheduler) MarkRegistered(id, receiver string) error {
 // reported with a nil error.
 func (s *Scheduler) Complete(now time.Time, fetch Fetch, err error) error {
 	return s.queue.Complete(now, fetch, err)
+}
+
+// AcknowledgeStop releases a canceled acquisition without publishing its bytes.
+func (s *Scheduler) AcknowledgeStop(fetch Fetch) {
+	q := s.queue
+	q.subs.mu.Lock()
+	defer q.subs.mu.Unlock()
+	key := fetch.Descriptor.Blob
+	if pending, ok := q.stopping[key]; ok && pending.matches(fetch) {
+		q.releaseStop(key)
+	}
 }
 
 // ScheduleBatch contains new fetches and preparations. Apply cancellations,
@@ -114,25 +127,47 @@ func (s *Scheduler) Schedule(now time.Time, domain Snapshot, wireBytes map[Blob]
 		domain.Demands = append(domain.Demands, task.Demands(wireBytes[key])...)
 	}
 	domain.Nodes = maps.Clone(domain.Nodes)
+	domain.Channels = maps.Clone(domain.Channels)
 	domain.Nodes[owner] = Node{Egress: sender.Egress, Cached: slices.Collect(maps.Keys(verified))}
 	var batch ScheduleBatch
+	blocked := make(map[Blob]bool)
 	for _, generation := range slices.Sorted(maps.Keys(s.active)) {
-		d := s.active[generation].delivery
+		state := s.active[generation]
+		d := state.delivery
 		_, connected := domain.Channels[d.Channel]
-		if !connected || !verified[d.Blob] || !s.authorized(now, d) || d.satisfied(domain.Nodes) {
-			batch.Stopped = append(batch.Stopped, d)
-			continue
+		if !state.stopping && s.authorized(now, d) && !d.satisfied(domain.Nodes) {
+			if connected && verified[d.Blob] {
+				domain.Active = append(domain.Active, d.Assignment)
+				continue
+			}
+			if state.recovered {
+				return ScheduleBatch{}, fmt.Errorf("%w: generation %d until %s", ErrUnverifiedDelivery, generation, d.ExpiresAt)
+			}
 		}
-		domain.Active = append(domain.Active, d.Assignment)
+		batch.Stopped = append(batch.Stopped, d.clone())
+		if state.running && now.Before(d.ExpiresAt) {
+			blocked[d.Blob] = true
+			// Keep the channel and target reservations even if the
+			// canceled receiver has disappeared from the live fleet.
+			if !connected {
+				domain.Channels[d.Channel] = Channel{Distributor: d.Distributor}
+			}
+			for _, receiver := range d.Receivers {
+				if _, ok := domain.Nodes[receiver]; !ok {
+					domain.Nodes[receiver] = Node{}
+				}
+			}
+			domain.Active = append(domain.Active, d.Assignment)
+		}
 	}
 	result, err := Plan(now, domain)
 	if err != nil {
 		return ScheduleBatch{}, err
 	}
-	batch.Batch = q.schedule(now, tasks, verified)
+	batch.Batch = q.schedule(now, tasks, verified, blocked)
 	batch.Decisions = result.Decisions
 	for _, d := range batch.Stopped {
-		delete(s.active, d.Generation)
+		s.stopDelivery(now, s.active[d.Generation])
 	}
 	for _, assignment := range result.Assignments {
 		q.sequence++
@@ -140,7 +175,9 @@ func (s *Scheduler) Schedule(now time.Time, domain Snapshot, wireBytes map[Blob]
 		s.active[d.Generation] = deliveryState{delivery: d}
 		batch.Preparing = append(batch.Preparing, d.clone())
 	}
-	for _, state := range s.active {
+	for id, state := range s.active {
+		state.recovered = false
+		s.active[id] = state
 		batch.wake(state.delivery.ExpiresAt)
 	}
 	return batch, nil
