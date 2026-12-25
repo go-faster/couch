@@ -29,6 +29,8 @@ type agentOptions struct {
 	containerdNamespace string
 	stagingDir          string
 	interfaceName       string
+	network             string
+	ingress             uint64
 	fallbackURL         string
 	multicastIdle       time.Duration
 	noMulticast         bool
@@ -51,6 +53,8 @@ func receive(ctx context.Context, args []string) error {
 	flags.StringVar(&options.containerdNamespace, "containerd-namespace", "default", "containerd content namespace")
 	flags.StringVar(&options.stagingDir, "staging-dir", "", "temporary directory for containerd transfers (default: system temp)")
 	flags.StringVar(&options.interfaceName, "interface", "", "incoming multicast interface (default: system route)")
+	flags.StringVar(&options.network, "network", "default", "multicast network context for fleet probes")
+	flags.Uint64Var(&options.ingress, "ingress-bps", 0, "receiver ingress capacity in bits per second")
 	flags.StringVar(&options.fallbackURL, "fallback-url", "", "HTTP fallback base URL")
 	flags.DurationVar(&options.multicastIdle, "multicast-idle", 5*time.Second, "time without a new chunk before fallback")
 	flags.BoolVar(&options.noMulticast, "no-multicast", false, "use the fallback URL immediately")

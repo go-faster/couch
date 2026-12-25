@@ -101,6 +101,7 @@ type Session struct {
 	timing         Timing
 	probeAttempts  uint32
 	probesSent     uint32
+	lastProbeSent  uint32
 	probeError     string
 	fallbackOnly   bool
 	prepared       int

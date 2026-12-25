@@ -13,6 +13,33 @@ import (
 	"github.com/go-faster/couch/internal/protocol"
 )
 
+func TestConfirmationAfterLastSend(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		id := protocol.TransferID{1}
+		group := netip.MustParseAddrPort("239.255.42.99:5000")
+		p, err := NewChannelProbe(id, group, []string{"alice", "bob", "carol"}, 1)
+		require.NoError(t, err)
+		prep := ChannelPreparation{Joined: true, Missing: []bool{true}}
+		require.True(t, p.register(0, prep))
+		client, err := NewClient("http://coordinator.test", "bob", &http.Client{Transport: inProcessTransport{handler: p.Handler()}})
+		require.NoError(t, err)
+		require.NoError(t, p.Run(t.Context(), time.Second, func(ctx context.Context, packet protocol.Probe) error {
+			if packet.Sequence+1 != probeCount {
+				return nil
+			}
+			// The UDP socket joined before the send, but the ready request
+			// reached the coordinator after the last probe was issued.
+			require.True(t, p.register(1, prep))
+			require.True(t, p.register(2, prep))
+			return client.ReportProbe(ctx, packet)
+		}))
+		require.Equal(t, CastMulticast, p.Dispatch(0))
+		require.Equal(t, []PathResult{{Receiver: "alice"}, {Receiver: "bob", Reached: true}}, p.PathResults())
+	})
+}
+
 func TestChannelProbe(t *testing.T) {
 	t.Parallel()
 
@@ -107,6 +134,14 @@ func TestChannelProbe(t *testing.T) {
 				}))
 				require.Equal(t, tt.wantElapsed, time.Since(start))
 				require.Equal(t, tt.wantSent, p.StatusReport().ProbesSent)
+				var wantPaths []PathResult
+				if tt.wantSent != 0 {
+					wantPaths = append(wantPaths, PathResult{Receiver: "alice", Reached: tt.ackAlice})
+					if !tt.lateBob && tt.bob.Joined {
+						wantPaths = append(wantPaths, PathResult{Receiver: "bob"})
+					}
+				}
+				require.Equal(t, wantPaths, p.PathResults())
 				require.Equal(t, decision{fallback: !tt.ackAlice}, <-a)
 				if tt.lateBob {
 					b = prepare(bob, tt.bob)

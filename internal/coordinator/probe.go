@@ -47,6 +47,7 @@ func (s *Session) waitForProbes(ctx context.Context, timeout time.Duration, send
 			s.probeError = err.Error()
 		} else {
 			s.probesSent++
+			s.lastProbeSent = seq + 1
 		}
 		s.mu.Unlock()
 		if seq+1 < probeCount && waitUntil(ctx, s.allProbed, window/probeCount) == nil {
