@@ -9,7 +9,7 @@ before publishing content.
 
 ## Distribute a file
 
-For Linux packages and OCI images, see the [release guide](examples/release.md).
+For Linux packages and OCI images, see the [release guide](docs/release.md).
 
 Run the coordinator in one terminal on Linux.
 
@@ -53,11 +53,11 @@ probe share subsequent blob casts. Other receivers use HTTP immediately.
 Use `couch agent -follow` with mTLS to receive jobs continuously.
 Set `-coalesce-window 500ms` on the mTLS daemon to share layers across
 overlapping jobs. See the [three-image lab](test/e2e/README.md).
-See the [containerd walkthrough](examples/containerd-image.md).
-For Kubernetes workloads, use the [kubelet and CRI walkthrough](examples/kubelet.md).
-Use the [fleet policy](examples/fleet.md) to authorize node roles and inspect
+See the [containerd walkthrough](docs/containerd-image.md).
+For Kubernetes workloads, use the [kubelet and CRI walkthrough](docs/kubelet.md).
+Use the [fleet policy](docs/fleet.md) to authorize node roles and inspect
 directed multicast paths.
-For metrics, traces, and structured logs, see [Couch telemetry](examples/telemetry.md).
+For metrics, traces, and structured logs, see [Couch telemetry](docs/telemetry.md).
 
 ## Protocol
 
@@ -116,7 +116,7 @@ make fuzz
 ```
 
 For restart recovery with one scheduler, see the
-[Kubernetes journal walkthrough](examples/kubernetes-journal.md).
+[Kubernetes journal walkthrough](docs/kubernetes-journal.md).
 The opt-in [image delivery acceptance test](test/e2e/README.md) runs the full
 stack on isolated Linux nodes.
 
