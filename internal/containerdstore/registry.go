@@ -5,16 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"slices"
 
-	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/distribution/reference"
-	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -29,24 +26,41 @@ type Registry struct {
 // FetchImage imports a selected platform under the caller's lease. It returns
 // a canonical runtime reference. The optional callback counts origin body bytes read.
 func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, platform ocispec.Platform, count func(uint64)) (string, []ocispec.Descriptor, error) {
+	image, err := s.ResolveRegistryImage(ctx, registry, name, platform, count)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, layer := range image.graph.Layers {
+		if err := image.acquire(ctx, image.access.repository, layer); err != nil {
+			return "", nil, err
+		}
+	}
+	if err := s.RegisterImage(ctx, image.graph.Pinned, image.graph.Manifest); err != nil {
+		return "", nil, fmt.Errorf("retain source image: %w", err)
+	}
+	return image.graph.Pinned, image.graph.Descriptors(), nil
+}
+
+// ResolveRegistryImage pins one platform under the caller's lease. Only
+// metadata is loaded. The returned handle authorizes this graph's blobs.
+func (s *Store) ResolveRegistryImage(ctx context.Context, registry Registry, name string, platform ocispec.Platform, count func(uint64)) (*RegistryImage, error) {
 	ctx = namespaces.WithNamespace(ctx, s.namespace)
-	lease, ok := leases.FromContext(ctx)
-	if !ok {
-		return "", nil, errors.New("registry fetch requires an image lease")
+	if _, ok := leases.FromContext(ctx); !ok {
+		return nil, errors.New("registry fetch requires an image lease")
 	}
 	named, err := reference.ParseNormalizedNamed(name)
 	if err != nil {
-		return "", nil, fmt.Errorf("invalid registry image reference: %w", err)
+		return nil, fmt.Errorf("invalid registry image reference: %w", err)
 	}
 	host := reference.Domain(named)
 	if !slices.Contains(registry.Hosts, host) {
-		return "", nil, fmt.Errorf("registry %q is not configured", host)
+		return nil, fmt.Errorf("registry %q is not configured", host)
 	}
-	name = reference.TagNameOnly(named).String()
+	registry.Hosts = slices.Clone(registry.Hosts)
 	transport := docker.DefaultHTTPTransport(nil)
 	defer transport.CloseIdleConnections()
-	authClient := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost}}
-	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost, count: count}}
+	authClient := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost, auth: true}}
+	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost}}
 	hosts := docker.ConfigureDefaultRegistries(
 		docker.WithClient(client),
 		docker.WithAuthorizer(docker.NewDockerAuthorizer(
@@ -58,57 +72,47 @@ func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, 
 		}),
 	)
 	resolver := docker.NewResolver(docker.ResolverOptions{Hosts: hosts})
-	resolved, root, err := resolver.Resolve(ctx, name)
+	ctx = context.WithValue(ctx, counterKey{}, counter{count})
+	resolved, root, err := resolver.Resolve(ctx, reference.TagNameOnly(named).String())
 	if err != nil {
-		return "", nil, fmt.Errorf("resolve registry image: %w", err)
+		return nil, fmt.Errorf("resolve registry image: %w", err)
 	}
 	if pinned, ok := named.(reference.Digested); ok && pinned.Digest() != root.Digest {
-		return "", nil, errors.New("registry resolution changed the requested digest")
+		return nil, errors.New("registry resolution changed the requested digest")
 	}
 	fetcher, err := resolver.Fetcher(ctx, resolved)
 	if err != nil {
-		return "", nil, fmt.Errorf("open registry fetcher: %w", err)
+		return nil, fmt.Errorf("open registry fetcher: %w", err)
 	}
-	load := func(ctx context.Context, desc ocispec.Descriptor) error {
-		if err := desc.Digest.Validate(); err != nil || desc.Digest.Algorithm() != digest.SHA256 || desc.Size < 0 || desc.Size == math.MaxInt64 {
-			return fmt.Errorf("invalid Couch descriptor %q (size %d)", desc.Digest, desc.Size)
-		}
-		if desc.Size > 16<<20 && (images.IsIndexType(desc.MediaType) || images.IsManifestType(desc.MediaType) || images.IsKnownConfig(desc.MediaType)) {
-			return fmt.Errorf("registry metadata %s exceeds size limit", desc.Digest)
-		}
-		present, err := s.has(ctx, desc.Digest, desc.Size)
-		if err != nil || present {
-			return err
-		}
-		// Fetch all bytes from the configured repository.
-		desc.URLs = nil
-		blob, err := fetcher.Fetch(ctx, desc)
-		if err != nil {
-			return fmt.Errorf("fetch registry blob %s: %w", desc.Digest, err)
-		}
-		defer func() { _ = blob.Close() }()
-		src := io.LimitReader(blob, desc.Size+1)
-		return s.writeBlob(ctx, desc, "couch-"+lease+"-"+desc.Digest.Encoded(), src)
+	image := &RegistryImage{
+		store: s, fetcher: fetcher, transport: transport, count: count,
+		access: registryAccess{repository: named.Name(), httpHost: registry.HTTPHost, user: registry.User, password: registry.Password},
 	}
-	blobs, err := s.selectImage(ctx, root, platform, load)
+	graph, err := s.selectImage(ctx, root, platform, image.load)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	target := blobs[len(blobs)-1]
-	pinned, err := reference.WithDigest(reference.TrimNamed(named), target.Digest)
+	pinned, err := reference.WithDigest(reference.TrimNamed(named), graph.Manifest.Digest)
 	if err != nil {
-		return "", nil, fmt.Errorf("pin selected manifest: %w", err)
+		return nil, fmt.Errorf("pin selected manifest: %w", err)
 	}
-	if err := s.RegisterImage(ctx, pinned.String(), target); err != nil {
-		return "", nil, fmt.Errorf("retain source image: %w", err)
+	graph.Requested = name
+	graph.Pinned = pinned.String()
+	image.allowed, err = graph.descriptorIndex()
+	if err != nil {
+		return nil, err
 	}
-	return pinned.String(), blobs, nil
+	image.graph = graph
+	return image, nil
 }
+
+type counterKey struct{}
+type counter struct{ count func(uint64) }
 
 type registryTransport struct {
 	base     http.RoundTripper
 	httpHost string
-	count    func(uint64)
+	auth     bool
 }
 
 func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -119,8 +123,9 @@ func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	if err != nil {
 		return resp, err
 	}
-	if t.count != nil && req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		resp.Body = &countedRegistryBody{ReadCloser: resp.Body, count: t.count}
+	c, _ := req.Context().Value(counterKey{}).(counter)
+	if !t.auth && c.count != nil && req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		resp.Body = &countedRegistryBody{ReadCloser: resp.Body, count: c.count}
 	}
 	return resp, nil
 }

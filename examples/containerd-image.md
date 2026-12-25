@@ -52,6 +52,13 @@ compressed layers under a lease. Existing verified blobs are reused. The
 receiver registers the canonical platform manifest reference reported by
 `couch status` in `resolved_image`.
 
+The [source adapter](../internal/containerdstore/registry.go) exposes the
+pinned platform graph through `ResolveRegistryImage` before downloading
+layers. `FetchBlob` stages one selected descriptor. Within a store, requests
+with the same scope, repository, credentials and descriptor share one active
+download. Each caller holds its own containerd lease. The daemon uses this
+adapter for serial image jobs.
+
 For an authenticated registry, configure a single HTTPS registry host and
 pass `-registry-user` and `-registry-password-file` to the daemon.
 `-registry-http-host` enables plaintext for one explicitly allowed test
