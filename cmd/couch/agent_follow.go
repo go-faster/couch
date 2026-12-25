@@ -37,7 +37,7 @@ func (o agentOptions) followJobs(ctx context.Context, address, id string, timeou
 		case err != nil:
 			zctx.From(ctx).Warn("Job discovery failed")
 		case offer.ID != "":
-			jobURL, err := jobs.JobURL(address, offer.ID)
+			jobURL, err := offer.JobURL(address)
 			if err != nil {
 				return err
 			}

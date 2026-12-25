@@ -31,7 +31,7 @@ func TestJobTelemetry(t *testing.T) {
 		RecordOriginBytes(ctx, 32)
 		return nil, errors.New("private registry detail")
 	})
-	id, err := service.enqueue(ctx, Request{Image: "private.example/image", Agents: []string{"private-agent"}})
+	id, err := service.enqueue(ctx, Request{Image: "private.example/image", Agents: []string{"private-agent"}}, "")
 	require.NoError(t, err)
 	signals := telemetry.From(ctx)
 	reg, err := signals.ObserveQueue(func() int { return len(service.queue) })

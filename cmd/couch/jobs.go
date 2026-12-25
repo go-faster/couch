@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ func submit(ctx context.Context, args []string) error {
 	registry := flags.Bool("registry", false, "fetch the image from an OCI registry")
 	platform := flags.String("platform", "", "image platform (for example linux/amd64)")
 	agents := flags.String("agents", "", "comma-separated target agent IDs")
+	key := flags.String("idempotency-key", "", "reuse this key to retry the same submission")
 	var tlsFiles mtls.Files
 	tlsFlags(flags, &tlsFiles)
 	if err := flags.Parse(args); err != nil {
@@ -33,14 +35,17 @@ func submit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	job, err := (jobs.Client{HTTP: client}).Submit(ctx, *address, jobs.Request{
+	if *key == "" {
+		*key = rand.Text()
+	}
+	job, err := (jobs.Client{HTTP: client}).SubmitWithKey(ctx, *address, jobs.Request{
 		Image:    *image,
 		Platform: *platform,
 		Agents:   splitAgents(*agents),
 		Registry: *registry,
-	})
+	}, *key)
 	if err != nil {
-		return err
+		return fmt.Errorf("submit with idempotency key %q: %w", *key, err)
 	}
 	_, err = fmt.Fprintln(os.Stdout, job)
 	return err

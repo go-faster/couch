@@ -73,9 +73,16 @@ func TestAuthenticatedOffers(t *testing.T) {
 	require.ErrorContains(t, err, "403")
 	_, err = ambiguous.Submit(ctx, server.URL, job)
 	require.ErrorContains(t, err, "401")
-	address, err := operator.Submit(ctx, server.URL, job)
+	address, err := operator.SubmitWithKey(ctx, server.URL, job, "same")
 	require.NoError(t, err)
 	<-started
+	replay, err := operator.SubmitWithKey(ctx, server.URL, job, "same")
+	require.NoError(t, err)
+	require.Equal(t, address, replay)
+	other := leafClient("spiffe://couch/operator/other")
+	otherURL, err := other.SubmitWithKey(ctx, server.URL, job, "same")
+	require.NoError(t, err)
+	require.NotEqual(t, address, otherURL)
 
 	offer, err := alice.Next(ctx, server.URL, "alice", "")
 	require.NoError(t, err)
@@ -93,7 +100,9 @@ func TestAuthenticatedOffers(t *testing.T) {
 	_, err = bob.Next(ctx, server.URL, "alice", "")
 	require.ErrorIs(t, err, ErrUnauthorized)
 
-	endpoint, err := DeliveryURL(address)
+	attemptURL, err := offer.JobURL(server.URL)
+	require.NoError(t, err)
+	endpoint, err := DeliveryURL(attemptURL)
 	require.NoError(t, err)
 	for _, tt := range []struct {
 		name   string

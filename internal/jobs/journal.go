@@ -20,11 +20,13 @@ type Journal interface {
 // Checkpoint is the durable state of one serial scheduling authority.
 type Checkpoint struct {
 	Version string   `json:"-"`
+	Commit  string   `json:"commit,omitempty"`
 	Jobs    []Record `json:"jobs"`
 }
 
 // Record describes an admitted job and its current assignment, if any.
 type Record struct {
+	Key     string      `json:"key,omitempty"`
 	Status  Status      `json:"status"`
 	Attempt *Assignment `json:"attempt,omitempty"`
 	Runs    int         `json:"runs,omitempty"`
@@ -56,6 +58,7 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 	if err != nil {
 		return nil, fmt.Errorf("restore jobs: %w", err)
 	}
+	keys := make(map[string]bool)
 	var active *job
 	var pending []*job
 	for _, record := range state.Jobs {
@@ -66,7 +69,13 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 		if err := status.Request.validate(); err != nil {
 			return nil, fmt.Errorf("invalid persisted job %s: %w", status.ID, err)
 		}
-		entry := &job{status: status, prepared: make(chan struct{}), record: record}
+		if record.Key != "" {
+			if keys[record.Key] {
+				return nil, errors.New("duplicate persisted submission key")
+			}
+			keys[record.Key] = true
+		}
+		entry := &job{key: record.Key, status: status, prepared: make(chan struct{}), record: record}
 		s.jobs[status.ID] = entry
 		switch status.Phase {
 		case Queued:
@@ -74,6 +83,18 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 				return nil, fmt.Errorf("queued job %s has an assignment", status.ID)
 			}
 			pending = append(pending, entry)
+		case Preparing:
+			if active != nil || record.Runs < 1 || record.Runs > maxRuns || len(status.Attempts) == 0 {
+				return nil, fmt.Errorf("invalid preparing job %s", status.ID)
+			}
+			last := status.Attempts[len(status.Attempts)-1]
+			if last.ID == "" || last.Phase != Preparing || (record.Attempt != nil &&
+				(record.Attempt.ID == "" || record.Attempt.ExpiresAt.IsZero() || len(record.Attempt.Blobs) == 0)) {
+				return nil, fmt.Errorf("invalid preparation attempt for job %s", status.ID)
+			}
+			entry.status.Attempts = interruptedAttempt(status.Attempts, last.ID)
+			entry.record.Status.Attempts = entry.status.Attempts
+			active = entry
 		case Running:
 			if active != nil || record.Attempt == nil || record.Attempt.ID == "" ||
 				record.Attempt.ExpiresAt.IsZero() || len(record.Attempt.Blobs) == 0 ||
@@ -103,59 +124,22 @@ func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context
 	return s, nil
 }
 
-func updateJournal(ctx context.Context, journal Journal, mutate func(*Checkpoint) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	for range 5 {
-		state, err := journal.Load(ctx)
-		if err != nil {
-			return err
-		}
-		if err := mutate(&state); err != nil {
-			return err
-		}
-		if err := journal.Save(ctx, state); !errors.Is(err, ErrConflict) {
-			return err
-		}
-	}
-	return ErrConflict
-}
-
-func (s *Service) admit(ctx context.Context, record Record) error {
-	if s.journal == nil {
-		return nil
-	}
-	return updateJournal(ctx, s.journal, func(state *Checkpoint) error {
-		queued := 0
-		for _, persisted := range state.Jobs {
-			if persisted.Status.ID == record.Status.ID {
-				return errors.New("job ID already exists")
-			}
-			if persisted.Status.Phase == Queued {
-				queued++
-			}
-		}
-		if queued >= queueCapacity {
-			return errQueueFull
-		}
-		state.Jobs = append(state.Jobs, record)
-		return nil
-	})
-}
-
 func (s *Service) saveRecord(ctx context.Context, prior, next Record) error {
 	if s.journal == nil {
 		return nil
 	}
-	return updateJournal(ctx, s.journal, func(state *Checkpoint) error {
+	s.journalMu.Lock()
+	defer s.journalMu.Unlock()
+	return UpdateJournal(ctx, s.journal, func(state *Checkpoint) error {
 		var found bool
 		for i, record := range state.Jobs {
 			if record.Status.ID == prior.Status.ID {
-				if record.Status.Phase != prior.Status.Phase || attemptID(record.Attempt) != attemptID(prior.Attempt) {
+				if record.Status.Phase != prior.Status.Phase || record.Runs != prior.Runs || attemptID(record.Attempt) != attemptID(prior.Attempt) {
 					return fmt.Errorf("job %s changed before assignment update", prior.Status.ID)
 				}
 				state.Jobs[i], found = next, true
-			} else if next.Attempt != nil && record.Status.Phase == Running {
+			} else if (next.Status.Phase == Preparing || next.Status.Phase == Running) &&
+				(record.Status.Phase == Preparing || record.Status.Phase == Running) {
 				return fmt.Errorf("job %s already owns the distributor", record.Status.ID)
 			}
 		}

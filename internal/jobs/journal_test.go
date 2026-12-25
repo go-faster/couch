@@ -18,12 +18,10 @@ import (
 func TestJournalFailurePreventsDispatch(t *testing.T) {
 	t.Parallel()
 
-	journal := &testJournal{
-		state:   Checkpoint{Jobs: []Record{queuedRecord()}},
-		saveErr: errors.New("Kubernetes API unavailable"),
-	}
+	journal := &testJournal{state: Checkpoint{Jobs: []Record{queuedRecord()}}}
 	var dispatched, closed bool
 	service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
+		journal.saveErr = errors.New("Kubernetes API unavailable")
 		delivery := plannedDelivery("new", func() error {
 			dispatched = true
 			return nil
@@ -40,7 +38,7 @@ func TestJournalFailurePreventsDispatch(t *testing.T) {
 	require.False(t, dispatched)
 	state, err := journal.Load(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, Queued, state.Jobs[0].Status.Phase)
+	require.Equal(t, Preparing, state.Jobs[0].Status.Phase)
 }
 
 func TestJournalWaitsForReservationExpiry(t *testing.T) {

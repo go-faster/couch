@@ -3,6 +3,7 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,14 @@ var ErrUnauthorized = errors.New("coordinator authorization failed")
 
 // Submit queues a job and returns its status URL.
 func (c Client) Submit(ctx context.Context, address string, req Request) (string, error) {
+	return c.SubmitWithKey(ctx, address, req, rand.Text())
+}
+
+// SubmitWithKey allows the caller to retry a lost response with the same key.
+func (c Client) SubmitWithKey(ctx context.Context, address string, req Request, key string) (string, error) {
+	if !validKey.MatchString(key) {
+		return "", errInvalidKey
+	}
 	if err := req.validate(); err != nil {
 		return "", err
 	}
@@ -39,6 +48,7 @@ func (c Client) Submit(ctx context.Context, address string, req Request) (string
 		return "", err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", key)
 	propagation.TraceContext{}.Inject(ctx, propagation.HeaderCarrier(request.Header))
 	resp, err := c.HTTP.Do(request)
 	if err != nil {
@@ -124,6 +134,11 @@ func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, 
 // JobURL returns a job's status URL for its coordinator.
 func JobURL(address, id string) (string, error) {
 	return url.JoinPath(address, jobsPath, id)
+}
+
+// JobURL pins every agent request to the offered attempt.
+func (o Offer) JobURL(address string) (string, error) {
+	return url.JoinPath(address, jobsPath, o.ID, "attempts", o.Attempt)
 }
 
 func responseError(action string, resp *http.Response) error {

@@ -39,6 +39,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET "+jobsPath+"/{id}", s.getStatus)
 	mux.HandleFunc("GET "+agentPath+"/{agent}/job", s.nextJob)
 	mux.HandleFunc(jobsPath+"/{id}"+deliveryPath+"/{path...}", s.serveDelivery)
+	mux.HandleFunc(jobsPath+"/{id}/attempts/{attempt}"+deliveryPath+"/{path...}", s.serveDelivery)
 	return mux
 }
 
@@ -53,7 +54,16 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-	id, err := s.enqueue(ctx, req)
+	key, err := submissionKey(ctx, r.Header.Values("Idempotency-Key"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id, err := s.enqueue(ctx, req, key)
+	if errors.Is(err, errKeyConflict) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if errors.Is(err, errQueueFull) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
@@ -115,6 +125,16 @@ func (s *Service) serveDelivery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "agent is not a target of this job", http.StatusForbidden)
 		return
 	}
+	attempt := r.PathValue("attempt")
+	if attempt != "" {
+		s.mu.Lock()
+		matches := entry.attempt == attempt
+		s.mu.Unlock()
+		if !matches {
+			http.Error(w, "stale job attempt", http.StatusGone)
+			return
+		}
+	}
 	select {
 	case <-entry.prepared:
 	case <-r.Context().Done():
@@ -134,7 +154,11 @@ func (s *Service) serveDelivery(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(jobCtx, cancel)()
-	handler := http.StripPrefix(jobsPath+"/"+id+deliveryPath, delivery.Handler)
+	prefix := jobsPath + "/" + id
+	if attempt != "" {
+		prefix += "/attempts/" + attempt
+	}
+	handler := http.StripPrefix(prefix+deliveryPath, delivery.Handler)
 	handler.ServeHTTP(w, r.WithContext(ctx))
 }
 
