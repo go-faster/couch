@@ -12,9 +12,10 @@ import (
 
 // Submission supplies one job's immutable requirements and cancellation.
 type Submission struct {
-	ID      string
-	Request Request
-	Context context.Context
+	ID       string
+	Request  Request
+	Context  context.Context
+	QueueAge time.Duration
 }
 
 // BatchDelivery has one physical execution and independent job projections.
@@ -23,6 +24,7 @@ type BatchDelivery struct {
 	Failed map[string]error
 	Run    func() error
 	Close  func() error
+	Work   func() SharedReport
 }
 
 // NewShared coalesces jobs into bounded, single-distributor delivery waves.
@@ -103,7 +105,8 @@ func (s *Service) runShared(parent context.Context, first *job) {
 		entry.cancel = stop
 		requests = append(requests, Submission{
 			ID: entry.status.ID, Request: entry.status.Request,
-			Context: context.WithValue(jobCtx, accountingKey{}, entry.account),
+			QueueAge: time.Since(entry.enqueued),
+			Context:  context.WithValue(jobCtx, accountingKey{}, entry.account),
 		})
 	}
 	s.mu.Unlock()
@@ -140,6 +143,9 @@ func (s *Service) runShared(parent context.Context, first *job) {
 			runErr = batch.Run()
 		}
 		runErr = errors.Join(runErr, batch.Close())
+		if batch.Work != nil {
+			observeShared(parent, batch.Work())
+		}
 	}
 	s.mu.Lock()
 	s.batch = nil

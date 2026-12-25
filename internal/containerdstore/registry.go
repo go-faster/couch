@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
+	"sync"
 
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/distribution/reference"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -21,6 +24,16 @@ type Registry struct {
 	HTTPHost string
 	User     string
 	Password string
+	// OnGet observes a completed registry GET body, including short reads.
+	// It may be called concurrently. Authentication exchanges are excluded.
+	OnGet func(RegistryGET)
+}
+
+// RegistryGET describes one successful HTTP response, even if its body
+// could only be partially read. Digest is empty for unresolved tag requests.
+type RegistryGET struct {
+	Digest digest.Digest
+	Bytes  uint64
 }
 
 // FetchImage imports a selected platform under the caller's lease. It returns
@@ -60,7 +73,7 @@ func (s *Store) ResolveRegistryImage(ctx context.Context, registry Registry, nam
 	transport := docker.DefaultHTTPTransport(nil)
 	defer transport.CloseIdleConnections()
 	authClient := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost, auth: true}}
-	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost}}
+	client := &http.Client{Transport: registryTransport{base: transport, httpHost: registry.HTTPHost, onGet: registry.OnGet}}
 	hosts := docker.ConfigureDefaultRegistries(
 		docker.WithClient(client),
 		docker.WithAuthorizer(docker.NewDockerAuthorizer(
@@ -113,6 +126,7 @@ type registryTransport struct {
 	base     http.RoundTripper
 	httpHost string
 	auth     bool
+	onGet    func(RegistryGET)
 }
 
 func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -124,21 +138,42 @@ func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return resp, err
 	}
 	c, _ := req.Context().Value(counterKey{}).(counter)
-	if !t.auth && c.count != nil && req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		resp.Body = &countedRegistryBody{ReadCloser: resp.Body, count: c.count}
+	if !t.auth && (c.count != nil || t.onGet != nil) && req.Method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		dgst, err := digest.Parse(path.Base(req.URL.Path))
+		if err != nil {
+			dgst, _ = digest.Parse(resp.Header.Get("Docker-Content-Digest"))
+		}
+		resp.Body = &countedRegistryBody{ReadCloser: resp.Body, count: c.count, onGet: t.onGet, digest: dgst}
 	}
 	return resp, nil
 }
 
 type countedRegistryBody struct {
 	io.ReadCloser
-	count func(uint64)
+	count  func(uint64)
+	onGet  func(RegistryGET)
+	digest digest.Digest
+	bytes  uint64
+	once   sync.Once
 }
 
 func (b *countedRegistryBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	b.count(uint64(n))
+	b.bytes += uint64(n)
+	if b.count != nil {
+		b.count(uint64(n))
+	}
 	return n, err
+}
+
+func (b *countedRegistryBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() {
+		if b.onGet != nil {
+			b.onGet(RegistryGET{Digest: b.digest, Bytes: b.bytes})
+		}
+	})
+	return err
 }
 
 func (r Registry) credentials(host string) (user, password string, err error) {

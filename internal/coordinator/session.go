@@ -50,6 +50,7 @@ const (
 type StatusReport struct {
 	TransferID     string         `json:"transfer_id"`
 	Digest         string         `json:"digest,omitempty"`
+	Work           *BlobWork      `json:"work,omitempty"`
 	Group          netip.AddrPort `json:"group"`
 	Phase          Phase          `json:"phase"`
 	ProbesSent     uint32         `json:"probes_sent"`
@@ -61,6 +62,20 @@ type StatusReport struct {
 	FallbackBytes  uint64         `json:"fallback_bytes,omitempty"`
 	Timing         Timing         `json:"timing,omitzero"`
 	Agents         []AgentStatus  `json:"agents"`
+}
+
+// BlobWork is the shared source's accounting for this transfer. The same
+// transfer can appear in more than one subscribed job's status.
+type BlobWork struct {
+	Size         uint64        `json:"size"`
+	Subscribers  int           `json:"subscribers"`
+	RegistryGETs int           `json:"registry_gets"`
+	OriginBytes  uint64        `json:"origin_bytes"`
+	RetryGETs    int           `json:"retry_gets"`
+	RetryBytes   uint64        `json:"retry_bytes"`
+	Wait         time.Duration `json:"acquisition_wait_ns"`
+	Fetch        time.Duration `json:"fetch_ns"`
+	Staged       bool          `json:"staged"`
 }
 
 // Deadlines bounds preparation and result collection.

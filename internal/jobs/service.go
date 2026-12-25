@@ -43,6 +43,7 @@ type Status struct {
 	ResolvedImage string                     `json:"resolved_image,omitempty"`
 	Transfers     []coordinator.StatusReport `json:"transfers,omitempty"`
 	ChannelProbe  *coordinator.StatusReport  `json:"channel_probe,omitempty"`
+	Shared        *SharedReport              `json:"shared,omitempty"`
 	Attempts      []AttemptReport            `json:"attempts,omitempty"`
 	Error         string                     `json:"error,omitempty"`
 }
@@ -57,6 +58,7 @@ type Delivery struct {
 	Reports       func() []coordinator.StatusReport
 	ChannelReport func() coordinator.StatusReport
 	Outcome       func() error
+	Shared        func() SharedReport
 	Close         func() error
 }
 
@@ -79,6 +81,7 @@ type job struct {
 	account  *attemptAccounting
 	parent   trace.SpanContext
 	cancel   context.CancelFunc
+	enqueued time.Time
 }
 
 // Service runs queued image jobs serially and retains recent terminal status.
@@ -278,7 +281,14 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 		return err
 	}
 	if entry.account != nil {
-		observeAttempt(ctx, attempts[len(attempts)-1])
+		observeAttempt(ctx, attempts[len(attempts)-1], s.shared != nil)
+	} else if phase == Canceled {
+		observeAttempt(ctx, AttemptReport{Phase: Canceled}, true)
+	}
+	var shared *SharedReport
+	if entry.delivery != nil && entry.delivery.Shared != nil {
+		snapshot := entry.delivery.Shared()
+		shared = &snapshot
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -291,6 +301,7 @@ func (s *Service) finish(ctx context.Context, entry *job, reports []coordinator.
 	}
 	entry.status.Transfers = reports
 	entry.status.ChannelProbe = channel
+	entry.status.Shared = shared
 	entry.status.Attempts = attempts
 	if entry.status.Phase != Canceled {
 		entry.status.Phase = phase
@@ -320,6 +331,10 @@ func (s *Service) status(id string) (Status, bool) {
 	if delivery != nil {
 		result.Transfers = delivery.Reports()
 		result.ChannelProbe = delivery.channelProbe()
+		if delivery.Shared != nil {
+			snapshot := delivery.Shared()
+			result.Shared = &snapshot
+		}
 	}
 	if account != nil {
 		result.Attempts = withAttempt(result.Attempts, account.report(result.Phase, result.Transfers, result.ChannelProbe))

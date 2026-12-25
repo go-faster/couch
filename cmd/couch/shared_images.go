@@ -57,8 +57,12 @@ func (s imageSource) resolveShared(job jobs.Submission) (*sharedImage, error) {
 // separate lease and an independent outcome, even when it shares a cast.
 func (s imageSource) prepareShared(ctx context.Context, requests []jobs.Submission) (*jobs.BatchDelivery, error) {
 	batch := &jobs.BatchDelivery{Jobs: make(map[string]*jobs.Delivery), Failed: make(map[string]error)}
+	account := newSharedAccounting(ctx)
+	s.registry.OnGet = account.recordGET
+	batch.Work = func() jobs.SharedReport { return account.snapshot(nil) }
 	var releases []func() error
 	batch.Close = func() error {
+		defer account.release()
 		var err error
 		for _, release := range releases {
 			err = errors.Join(err, release())
@@ -87,13 +91,17 @@ func (s imageSource) prepareShared(ctx context.Context, requests []jobs.Submissi
 	if len(images) == 0 {
 		return batch, nil
 	}
-	if err := s.planShared(ctx, images, batch); err != nil {
-		return nil, errors.Join(err, batch.Close())
+	if err := s.planShared(ctx, images, batch, account); err != nil {
+		for _, image := range images {
+			if batch.Failed[image.job.ID] == nil {
+				batch.Failed[image.job.ID] = err
+			}
+		}
 	}
 	return batch, nil
 }
 
-func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batch *jobs.BatchDelivery) error {
+func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batch *jobs.BatchDelivery, account *sharedAccounting) error {
 	deadline, _ := ctx.Deadline()
 	now := time.Now()
 	var subscriptions planner.Subscriptions
@@ -113,6 +121,7 @@ func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batc
 			batch.Failed[image.job.ID] = err
 			continue
 		}
+		account.admit(image)
 		for _, desc := range image.blobs {
 			if _, ok := indices[desc.Digest]; !ok {
 				indices[desc.Digest] = len(descriptors)
@@ -151,9 +160,13 @@ func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batc
 	if err != nil {
 		return err
 	}
+	d.account = account
+	batch.Work = func() jobs.SharedReport { return account.snapshot(d.reports()) }
 	for pos, desc := range descriptors {
 		subscribers := owners[desc.Digest]
-		d.blobs[pos].stage = func() error { return stageShared(desc, subscribers) }
+		d.blobs[pos].stage = func(queued time.Time) error {
+			return account.acquire(desc, queued, func() error { return stageShared(desc, subscribers) })
+		}
 		d.blobs[pos].eligible = func(id string) bool {
 			for _, image := range subscribers {
 				if image.job.Context.Err() == nil && slices.Contains(image.job.Request.Agents, id) {
@@ -196,12 +209,14 @@ func (d *imageDelivery) stageLayers(ctx context.Context, workers *sync.WaitGroup
 		tasks <- session
 	}
 	close(tasks)
-	for range min(2, len(tasks)) {
+	d.account.queue(len(tasks))
+	queued := time.Now()
+	for range min(acquisitionSlots, len(tasks)) {
 		workers.Go(func() {
 			for session := range tasks {
 				err := ctx.Err()
 				if err == nil {
-					err = session.stage()
+					err = session.stage(queued)
 				}
 				session.staged <- err
 			}
@@ -286,12 +301,14 @@ func (d *imageDelivery) forImage(image *sharedImage, indices map[digest.Digest]i
 				r.Agents[i].Cached = d.channel.Cached(pos, agent.ID)
 			}
 			r.Digest = desc.Digest.String()
+			r.Work = d.account.blob(desc.Digest)
 			out = append(out, r)
 		}
 		return out
 	}
 	return &jobs.Delivery{
 		ResolvedImage: image.name, Handler: d.handler, Reports: reports,
+		Shared:        func() jobs.SharedReport { return d.account.snapshot(d.reports()) },
 		ChannelReport: func() coordinator.StatusReport { return project(d.channel.StatusReport()) },
 		Outcome: func() error {
 			for _, report := range reports() {

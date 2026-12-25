@@ -16,14 +16,24 @@ import (
 const scope = "github.com/go-faster/couch"
 
 type instruments struct {
-	Jobs          metric.Int64Counter     `description:"Finished distribution jobs"`
-	Recoveries    metric.Int64Counter     `description:"Interrupted assignments recovered from the journal"`
-	DeliveryBytes metric.Int64Counter     `unit:"By" description:"Bytes read or sent by the distributor"`
-	PhaseDuration metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Time in each delivery phase"`
-	AgentJobs     metric.Int64Counter     `description:"Finished image jobs on a receiver"`
-	AgentBlobs    metric.Int64Counter     `description:"Blob outcomes on a receiver"`
-	AgentDuration metric.Float64Histogram `unit:"s" boundaries:"0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Time to receive and register an image"`
-	HTTPDuration  metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.5,1,2,5,10,30,60,120" description:"Coordinator request duration"`
+	SharedBytes         metric.Int64Counter     `unit:"By" description:"Shared wave demand, unique content, coalescing savings and retry payload"`
+	RegistryGets        metric.Int64Counter     `description:"Registry GET responses by initial or retry request"`
+	LogicalCasts        metric.Int64Counter     `description:"Multicast blob sessions with data sent"`
+	QueueAge            metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Time from admission to shared preparation"`
+	AcquisitionDuration metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Acquisition queue wait and worker time"`
+	BlobSubscribers     metric.Int64Histogram   `boundaries:"1,2,3,4,8,16" description:"Jobs subscribed to a shared blob"`
+	StagingBytes        metric.Int64Gauge       `unit:"By" description:"Verified bytes staged for the current wave"`
+	StagingQueueDepth   metric.Int64Gauge       `description:"Blob tasks waiting for an acquisition slot"`
+	AcquisitionSlots    metric.Int64Gauge       `description:"Reserved slots and total acquisition capacity"`
+	AcquisitionPeak     metric.Int64Histogram   `boundaries:"0,1,2" description:"Peak slots reserved per wave"`
+	Jobs                metric.Int64Counter     `description:"Finished distribution jobs"`
+	Recoveries          metric.Int64Counter     `description:"Interrupted assignments recovered from the journal"`
+	DeliveryBytes       metric.Int64Counter     `unit:"By" description:"Bytes read or sent by the distributor"`
+	PhaseDuration       metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Time in each delivery phase"`
+	AgentJobs           metric.Int64Counter     `description:"Finished image jobs on a receiver"`
+	AgentBlobs          metric.Int64Counter     `description:"Blob outcomes on a receiver"`
+	AgentDuration       metric.Float64Histogram `unit:"s" boundaries:"0.01,0.05,0.1,0.25,0.5,1,2,5,10,30,60,120,300,600" description:"Time to receive and register an image"`
+	HTTPDuration        metric.Float64Histogram `unit:"s" boundaries:"0.001,0.01,0.05,0.1,0.5,1,2,5,10,30,60,120" description:"Coordinator request duration"`
 }
 
 // Signals holds instruments shared by one process.
