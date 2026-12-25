@@ -24,11 +24,13 @@ type scenario struct {
 	dir       string
 	socket    string
 	collector string
+	window    string
+	origin    string
 }
 
 func newScenario(t *testing.T, lab *lab, name string) *scenario {
 	dir := nodeDir + "/" + name
-	return &scenario{t: t, lab: lab, dir: dir, socket: dir + "/containerd.sock"}
+	return &scenario{t: t, lab: lab, dir: dir, socket: dir + "/containerd.sock", origin: lab.origin}
 }
 
 func (s *scenario) startContainerd(includeSender bool) {
@@ -78,10 +80,14 @@ func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback b
 	s.t.Helper()
 	args := []string{couchBinary, "daemon", "-listen", "0.0.0.0:8443", "-interface", "eth0", "-fec",
 		"-containerd-socket", s.socket, "-containerd-namespace", "couch", "-ready-timeout", ready,
-		"-rate", rate, "-job-timeout", deadline, "-kube-journal", journalName, "-kube-namespace", "default",
-		"-kubeconfig", "/etc/kubernetes/admin.conf", "-registry-hosts", s.lab.origin, "-registry-http-host", s.lab.origin}
+		"-rate", rate, "-job-timeout", deadline, "-registry-hosts", s.origin, "-registry-http-host", s.origin}
 	if capFallback {
 		args = append(args, "-limit-fallback")
+	}
+	if s.window != "" {
+		args = append(args, "-coalesce-window", s.window)
+	} else {
+		args = append(args, "-kube-journal", journalName, "-kube-namespace", "default", "-kubeconfig", "/etc/kubernetes/admin.conf")
 	}
 	p := s.startCouch(s.lab.sender, name, append(args, tlsFlags("daemon")...)...)
 	waitFor(s.t, 30*time.Second, "Couch mTLS control endpoint", func(ctx context.Context) (bool, error) {
@@ -109,7 +115,12 @@ func (s *scenario) submit(fromRegistry bool) string {
 	for _, r := range s.lab.receivers {
 		ids = append(ids, r.id)
 	}
-	args := []string{couchBinary, "submit", "-coordinator", s.lab.address, "-image", s.lab.image,
+	return s.submitImage(s.lab.image, ids, fromRegistry)
+}
+
+func (s *scenario) submitImage(image string, ids []string, fromRegistry bool) string {
+	s.t.Helper()
+	args := []string{couchBinary, "submit", "-coordinator", s.lab.address, "-image", image,
 		"-platform", s.lab.platform, "-agents", strings.Join(ids, ",")}
 	if fromRegistry {
 		args = append(args, "-registry")
@@ -130,15 +141,21 @@ func (s *scenario) status(ctx context.Context, job string) (jobs.Status, error) 
 
 func (s *scenario) complete(job string) jobs.Status {
 	s.t.Helper()
+	status := s.awaitStatus(job)
+	require.Equal(s.t, jobs.Complete, status.Phase, "%+v", status)
+	require.Equal(s.t, s.lab.image, status.ResolvedImage)
+	require.NotEmpty(s.t, status.Transfers)
+	return status
+}
+
+func (s *scenario) awaitStatus(job string) jobs.Status {
+	s.t.Helper()
 	var status jobs.Status
 	waitFor(s.t, 75*time.Second, "image job completion", func(ctx context.Context) (bool, error) {
 		var err error
 		status, err = s.status(ctx, job)
-		return status.Phase == jobs.Complete || status.Phase == jobs.Failed, err
+		return status.Phase == jobs.Complete || status.Phase == jobs.Failed || status.Phase == jobs.Canceled, err
 	})
-	require.Equal(s.t, jobs.Complete, status.Phase, "%+v", status)
-	require.Equal(s.t, s.lab.image, status.ResolvedImage)
-	require.NotEmpty(s.t, status.Transfers)
 	return status
 }
 

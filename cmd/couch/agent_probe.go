@@ -65,7 +65,7 @@ func awaitMulticast(
 	if len(first) == 0 {
 		return conn, result.err
 	}
-	return &firstDatagram{UDPConn: conn, first: first}, result.err
+	return &firstDatagram{Datagrams: conn, first: first}, result.err
 }
 
 func readPreparation(
@@ -99,13 +99,13 @@ func readPreparation(
 }
 
 type firstDatagram struct {
-	*net.UDPConn
+	transfer.Datagrams
 	first []byte
 }
 
 func (r *firstDatagram) Read(p []byte) (int, error) {
 	if len(r.first) == 0 {
-		return r.UDPConn.Read(p)
+		return r.Datagrams.Read(p)
 	}
 	n := copy(p, r.first)
 	r.first = nil

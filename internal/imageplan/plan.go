@@ -26,18 +26,27 @@ const (
 // Plan describes the ordered blob sessions needed to register one platform
 // image. The final session carries the image manifest.
 type Plan struct {
-	Name      string
-	MediaType string
-	Transfers []protocol.Manifest
-	ProbeID   protocol.TransferID
+	Name          string
+	MediaType     string
+	Transfers     []protocol.Manifest
+	ProbeID       protocol.TransferID
+	Registrations []Registration
+}
+
+// Registration links an image name to its manifest in a shared transfer plan.
+type Registration struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"`
+	Index     int    `json:"index"`
 }
 
 type wirePlan struct {
-	Version   int               `json:"version"`
-	Name      string            `json:"name"`
-	MediaType string            `json:"media_type"`
-	Transfers []json.RawMessage `json:"transfers"`
-	ProbeID   string            `json:"probe_id,omitempty"`
+	Version       int               `json:"version"`
+	Name          string            `json:"name"`
+	MediaType     string            `json:"media_type"`
+	Transfers     []json.RawMessage `json:"transfers"`
+	ProbeID       string            `json:"probe_id,omitempty"`
+	Registrations []Registration    `json:"registrations,omitempty"`
 }
 
 // New assigns a transfer ID to each unique image blob.
@@ -85,12 +94,31 @@ func New(name string, group netip.AddrPort, fec string, blobs []ocispec.Descript
 
 // Target identifies the selected image manifest in containerd.
 func (p Plan) Target() ocispec.Descriptor {
-	last := p.Transfers[len(p.Transfers)-1]
+	return p.target(len(p.Transfers)-1, p.MediaType)
+}
+
+func (p Plan) target(index int, mediaType string) ocispec.Descriptor {
+	last := p.Transfers[index]
 	return ocispec.Descriptor{
 		Digest:    digest.NewDigestFromBytes(digest.SHA256, last.Digest[:]),
 		Size:      last.Size,
-		MediaType: p.MediaType,
+		MediaType: mediaType,
 	}
+}
+
+// Register applies the registrations for one completed manifest. A v1
+// single-image plan registers its final transfer.
+func (p Plan) Register(index int, register func(string, ocispec.Descriptor) error) error {
+	if len(p.Registrations) == 0 && index == len(p.Transfers)-1 {
+		return register(p.Name, p.Target())
+	}
+	var result error
+	for _, image := range p.Registrations {
+		if image.Index == index {
+			result = errors.Join(result, register(image.Name, p.target(index, image.MediaType)))
+		}
+	}
+	return result
 }
 
 // Write serializes a plan using the ordinary transfer manifest format.
@@ -99,10 +127,11 @@ func (p Plan) Write(w io.Writer) error {
 		return err
 	}
 	wire := wirePlan{
-		Version:   version,
-		Name:      p.Name,
-		MediaType: p.MediaType,
-		Transfers: make([]json.RawMessage, 0, len(p.Transfers)),
+		Version:       version,
+		Name:          p.Name,
+		MediaType:     p.MediaType,
+		Registrations: p.Registrations,
+		Transfers:     make([]json.RawMessage, 0, len(p.Transfers)),
 	}
 	if p.ProbeID != (protocol.TransferID{}) {
 		wire.ProbeID = hex.EncodeToString(p.ProbeID[:])
@@ -142,9 +171,10 @@ func Read(r io.Reader) (Plan, error) {
 		return Plan{}, fmt.Errorf("unsupported image plan version %d", wire.Version)
 	}
 	p := Plan{
-		Name:      wire.Name,
-		MediaType: wire.MediaType,
-		Transfers: make([]protocol.Manifest, 0, len(wire.Transfers)),
+		Name:          wire.Name,
+		MediaType:     wire.MediaType,
+		Registrations: wire.Registrations,
+		Transfers:     make([]protocol.Manifest, 0, len(wire.Transfers)),
 	}
 	if wire.ProbeID != "" {
 		if len(wire.ProbeID) != hex.EncodedLen(len(p.ProbeID)) {
@@ -171,6 +201,21 @@ func Read(r io.Reader) (Plan, error) {
 func (p Plan) validate() error {
 	if p.Name == "" || !images.IsManifestType(p.MediaType) || len(p.Transfers) < 2 {
 		return errors.New("image plan requires a name, config, and platform manifest")
+	}
+	seen := make(map[string]bool)
+	final := len(p.Registrations) == 0
+	for _, image := range p.Registrations {
+		if image.Name == "" || seen[image.Name] || !images.IsManifestType(image.MediaType) ||
+			image.Index <= 0 || image.Index >= len(p.Transfers) {
+			return errors.New("invalid image registration")
+		}
+		seen[image.Name] = true
+		if image.Name == p.Name && image.Index == len(p.Transfers)-1 && image.MediaType == p.MediaType {
+			final = true
+		}
+	}
+	if !final {
+		return errors.New("missing final image registration")
 	}
 	ids := make(map[protocol.TransferID]struct{}, len(p.Transfers))
 	digests := make(map[[sha256.Size]byte]struct{}, len(p.Transfers))

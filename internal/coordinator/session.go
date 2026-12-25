@@ -28,6 +28,7 @@ const (
 // AgentStatus is a snapshot of a target's progress.
 type AgentStatus struct {
 	ID            string `json:"id"`
+	Cached        bool   `json:"cached,omitempty"`
 	Prepared      bool   `json:"prepared"`
 	ProbeReceived bool   `json:"probe_received"`
 	Result        Result `json:"result,omitempty"`
@@ -48,6 +49,7 @@ const (
 // StatusReport is a snapshot of a transfer and its target agents.
 type StatusReport struct {
 	TransferID     string         `json:"transfer_id"`
+	Digest         string         `json:"digest,omitempty"`
 	Group          netip.AddrPort `json:"group"`
 	Phase          Phase          `json:"phase"`
 	ProbesSent     uint32         `json:"probes_sent"`
@@ -267,6 +269,13 @@ func (s *Session) run(
 // Status returns target progress in registration order.
 func (s *Session) Status() []AgentStatus {
 	return s.StatusReport().Agents
+}
+
+// Drop ends a canceled receiver's participation without waiting for a report.
+func (s *Session) Drop(id string) {
+	if index, ok := s.byID[id]; ok {
+		s.markResult(index, Failed)
+	}
 }
 
 // RecordMulticastBytes adds a datagram's UDP payload bytes, including its Couch header.

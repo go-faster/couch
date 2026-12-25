@@ -91,6 +91,23 @@ func (c Client) WriteStatus(ctx context.Context, jobURL string, dst io.Writer) e
 	return err
 }
 
+// Cancel removes one subscriber from a shared image job.
+func (c Client) Cancel(ctx context.Context, jobURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, jobURL, http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return responseError("cancel job", resp)
+	}
+	return nil
+}
+
 // Next returns the active job for an agent, excluding the previous attempt.
 func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, error) {
 	base, err := url.Parse(address)

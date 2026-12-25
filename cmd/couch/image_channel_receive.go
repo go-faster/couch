@@ -4,18 +4,57 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/go-faster/sdk/zctx"
 
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
 	"github.com/go-faster/couch/internal/multicast"
+	"github.com/go-faster/couch/internal/protocol"
 	"github.com/go-faster/couch/internal/transfer"
 )
 
 type imageChannel struct {
 	source transfer.Datagrams
 	close  func()
+}
+
+// A receiver sharing the channel may be waiting for its next manifest while
+// the sender casts other agents' layers. Drain those packets so they cannot
+// fill the socket before a small layer arrives. Preserve an early first packet.
+func (r imageReceiver) announcement(ctx context.Context, control *coordinator.Client, m protocol.Manifest, shared bool) (protocol.Manifest, error) {
+	if !shared || r.channel == nil || r.channel.source == nil {
+		return control.Manifest(ctx)
+	}
+	src := r.channel.source
+	if err := src.SetReadDeadline(time.Time{}); err != nil {
+		return protocol.Manifest{}, err
+	}
+	done := make(chan []byte, 1)
+	go func() {
+		var data [1 << 16]byte
+		for {
+			n, err := src.Read(data[:])
+			if err != nil {
+				done <- nil
+				return
+			}
+			if packet, err := protocol.ParsePacket(data[:n]); err == nil && packet.TransferID == m.TransferID {
+				done <- slices.Clone(data[:n])
+				return
+			}
+		}
+	}()
+	announced, err := control.Manifest(ctx)
+	_ = src.SetReadDeadline(time.Now())
+	if first := <-done; first != nil {
+		if previous, ok := src.(*firstDatagram); ok {
+			src = previous.Datagrams
+		}
+		r.channel.source = &firstDatagram{Datagrams: src, first: first}
+	}
+	return announced, err
 }
 
 func (o agentOptions) prepareImageChannel(ctx context.Context, address, id string, plan imageplan.Plan, store transfer.ContentStore) (*imageChannel, error) {

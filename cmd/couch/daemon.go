@@ -29,6 +29,7 @@ func daemon(ctx context.Context, args []string) error {
 	groupName := flags.String("group", "239.255.42.99:5000", "IPv4 multicast address and port")
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
+	window := flags.Duration("coalesce-window", 0, "group overlapping image jobs within this window (requires mTLS)")
 	journalName := flags.String("kube-journal", "", "use this Kubernetes ConfigMap as the durable job journal")
 	journalNamespace := flags.String("kube-namespace", "", "namespace of the Kubernetes job journal")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for the job journal (defaults to in-cluster credentials)")
@@ -53,6 +54,12 @@ func daemon(ctx context.Context, args []string) error {
 	validTimeouts := source.wait.Ready >= 0 && source.wait.Completion > 0 && *jobTimeout > 0
 	if !validRate || !validTimeouts {
 		return errors.New("rate and timeouts must be positive, except ready-timeout may be zero")
+	}
+	if *window < 0 || *window >= *jobTimeout {
+		return errors.New("coalescing window must be nonnegative and shorter than job timeout")
+	}
+	if *window > 0 && (!tlsFiles.Enabled() || *journalName != "") {
+		return errors.New("shared delivery requires mTLS and an in-memory scheduler")
 	}
 	group, err := netip.ParseAddrPort(*groupName)
 	if err != nil {
@@ -88,6 +95,9 @@ func daemon(ctx context.Context, args []string) error {
 		return err
 	}
 	service := jobs.New(*jobTimeout, source.prepare)
+	if *window > 0 {
+		service = jobs.NewShared(*jobTimeout, *window, source.prepareShared)
+	}
 	if *journalName != "" {
 		journal, err := jobskube.Open(*kubeconfig, *journalNamespace, *journalName)
 		if err != nil {

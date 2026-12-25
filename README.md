@@ -51,6 +51,8 @@ Agents reuse cached blobs and register verified content in local containerd.
 Image jobs probe the multicast channel once. Receivers that confirm the
 probe share subsequent blob casts. Other receivers use HTTP immediately.
 Use `couch agent -follow` with mTLS to receive jobs continuously.
+Set `-coalesce-window 500ms` on the mTLS daemon to share layers across
+overlapping jobs. See the [three-image lab](test/e2e/README.md).
 See the [containerd walkthrough](examples/containerd-image.md).
 Use the [fleet policy](examples/fleet.md) to authorize node roles and inspect
 directed multicast paths.

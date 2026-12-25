@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"slices"
+	"sync"
 
 	"github.com/containerd/platforms"
 	"github.com/go-faster/sdk/zctx"
@@ -21,6 +23,7 @@ import (
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/imageplan"
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
 	"github.com/go-faster/couch/internal/repairhttp"
 	"github.com/go-faster/couch/internal/telemetry"
@@ -113,29 +116,72 @@ type imageDelivery struct {
 }
 
 type imageSession struct {
-	control *coordinator.Session
-	start   chan struct{}
+	control  *coordinator.Session
+	start    chan struct{}
+	stage    func() error
+	staged   chan error
+	eligible func(string) bool
 }
 
 func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter, fleet *distributorFleet) (*imageDelivery, error) {
-	var data bytes.Buffer
-	if err := plan.Write(&data); err != nil {
-		return nil, err
+	return buildDelivery(plan, targets, store, limiter, fleet, nil)
+}
+
+type receiverPlan struct {
+	plan      imageplan.Plan
+	positions []int
+}
+
+func buildDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter, fleet *distributorFleet, views map[string]receiverPlan) (*imageDelivery, error) {
+	data := make(map[string][]byte)
+	var positions map[string][]int
+	if views == nil {
+		views = map[string]receiverPlan{"": {plan: plan}}
+	} else {
+		positions = make(map[string][]int, len(views))
 	}
-	probe, err := coordinator.NewChannelProbe(plan.ProbeID, plan.Transfers[0].Group, targets, len(plan.Transfers))
+	for id, view := range views {
+		var buf bytes.Buffer
+		if err := view.plan.Write(&buf); err != nil {
+			return nil, err
+		}
+		data[id] = buf.Bytes()
+		if positions != nil {
+			positions[id] = view.positions
+		}
+	}
+	probe, err := coordinator.NewProjectedChannelProbe(plan.ProbeID, plan.Transfers[0].Group, targets, len(plan.Transfers), positions)
 	if err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
 	mux.Handle(imageplan.ChannelPath+"/", http.StripPrefix(imageplan.ChannelPath, probe.Handler()))
-	mux.HandleFunc("GET "+imageplan.Path, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET "+imageplan.Path, func(w http.ResponseWriter, r *http.Request) {
+		id := mtls.AgentID(r.Context())
+		if positions == nil {
+			id = ""
+		}
+		payload, ok := data[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(data.Bytes())
+		_, _ = w.Write(payload)
 	})
 	sessions := make([]imageSession, 0, len(plan.Transfers))
-	for _, m := range plan.Transfers {
-		session, err := coordinator.NewSession(m, targets)
+	for i, m := range plan.Transfers {
+		receivers := targets
+		if positions != nil {
+			receivers = nil
+			for _, id := range targets {
+				if _, ok := slices.BinarySearch(positions[id], i); ok {
+					receivers = append(receivers, id)
+				}
+			}
+		}
+		session, err := coordinator.NewSession(m, receivers)
 		if err != nil {
 			return nil, err
 		}
@@ -147,8 +193,16 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		}
 		handler := http.StripPrefix(path, session.Handler(repair))
 		mux.HandleFunc(path+"/", func(w http.ResponseWriter, r *http.Request) {
+			if !mtls.AgentAllowed(r.Context(), receivers...) {
+				http.Error(w, "agent is not a target of this blob", http.StatusForbidden)
+				return
+			}
 			select {
 			case <-start:
+				if eligible := sessions[i].eligible; eligible != nil && !eligible(mtls.AgentID(r.Context())) {
+					http.Error(w, "blob subscription canceled", http.StatusGone)
+					return
+				}
 				handler.ServeHTTP(w, r)
 			case <-r.Context().Done():
 			}
@@ -163,6 +217,9 @@ func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdst
 		blobs:   sessions,
 		limiter: limiter,
 		channel: probe,
+	}
+	if positions != nil {
+		return delivery, nil
 	}
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
 		report := struct {
@@ -216,9 +273,28 @@ func (d *imageDelivery) run(ctx context.Context, wait coordinator.Deadlines, sen
 		zap.Bool("fallback_only", probe.FallbackOnly), zap.Duration("readiness", probe.Timing.Readiness))
 
 	var failures []error
+	var workers sync.WaitGroup
+	if d.blobs[0].stage != nil {
+		d.stageLayers(ctx, &workers)
+		defer workers.Wait()
+	}
 	for i, m := range d.plan.Transfers {
-		session := d.blobs[i]
-		dispatch := d.channel.Dispatch(i)
+		session := &d.blobs[i]
+		dispatch := d.channel.DispatchTo(i, session.eligible)
+		if session.staged != nil {
+			if err := <-session.staged; err != nil {
+				close(session.start)
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if session.eligible != nil {
+			for _, target := range session.control.Status() {
+				if !session.eligible(target.ID) {
+					session.control.Drop(target.ID)
+				}
+			}
+		}
 		send := sessionSend{
 			session:  session.control,
 			manifest: m,
