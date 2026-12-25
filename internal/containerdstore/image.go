@@ -24,20 +24,30 @@ func (s *Store) ResolveImage(ctx context.Context, name string, platform ocispec.
 	if err != nil {
 		return nil, fmt.Errorf("resolve source image %q: %w", name, err)
 	}
-	return s.selectImage(ctx, root, platform, s.requireBlob)
+	graph, err := s.selectImage(ctx, root, platform, s.requireBlob)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range graph.Layers {
+		if err := s.requireBlob(ctx, layer); err != nil {
+			return nil, err
+		}
+	}
+	return graph.Descriptors(), nil
 }
 
+// selectImage reads only the index, platform manifest and config.
 func (s *Store) selectImage(
 	ctx context.Context,
 	root ocispec.Descriptor,
 	platform ocispec.Platform,
 	load func(context.Context, ocispec.Descriptor) error,
-) ([]ocispec.Descriptor, error) {
+) (ImageGraph, error) {
 	match := platforms.OnlyStrict(platform)
 	indexChildren := images.FilterPlatforms(images.ChildrenHandler(s.content), match)
-	var selected []ocispec.Descriptor
+	var selected ImageGraph
 	err := images.Walk(ctx, images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		if selected != nil {
+		if selected.Manifest.Digest != "" {
 			return nil, nil
 		}
 		switch {
@@ -50,7 +60,7 @@ func (s *Store) selectImage(
 			if err := load(ctx, desc); err != nil {
 				return nil, err
 			}
-			candidate, err := s.imageBlobs(ctx, desc, match, load)
+			candidate, err := s.selectManifest(ctx, desc, match, load)
 			if err != nil {
 				return nil, err
 			}
@@ -59,38 +69,34 @@ func (s *Store) selectImage(
 		return nil, nil
 	}), root)
 	if err != nil {
-		return nil, fmt.Errorf("read source image %s: %w", root.Digest, err)
+		return ImageGraph{}, fmt.Errorf("read source image %s: %w", root.Digest, err)
 	}
-	if selected == nil {
-		return nil, fmt.Errorf("source image %s has no manifest for %s", root.Digest, platforms.Format(platform))
+	if selected.Manifest.Digest == "" {
+		return ImageGraph{}, fmt.Errorf("source image %s has no manifest for %s", root.Digest, platforms.Format(platform))
 	}
-	for _, desc := range selected {
-		if err := load(ctx, desc); err != nil {
-			return nil, err
-		}
-	}
+	selected.Root = root
 	return selected, nil
 }
 
-func (s *Store) imageBlobs(ctx context.Context, target ocispec.Descriptor, match platforms.Matcher, load func(context.Context, ocispec.Descriptor) error) ([]ocispec.Descriptor, error) {
+func (s *Store) selectManifest(ctx context.Context, target ocispec.Descriptor, match platforms.Matcher, load func(context.Context, ocispec.Descriptor) error) (ImageGraph, error) {
 	children, err := images.Children(ctx, s.content, target)
 	if err != nil {
-		return nil, err
+		return ImageGraph{}, err
 	}
 	if len(children) == 0 || !images.IsKnownConfig(children[0].MediaType) {
-		return nil, nil
+		return ImageGraph{}, nil
 	}
 	if err := load(ctx, children[0]); err != nil {
-		return nil, err
+		return ImageGraph{}, err
 	}
 	platform, err := images.ConfigPlatform(ctx, s.content, children[0])
 	if err != nil {
-		return nil, err
+		return ImageGraph{}, err
 	}
 	if !match.Match(platform) {
-		return nil, nil
+		return ImageGraph{}, nil
 	}
-	return append(children, target), nil
+	return ImageGraph{Platform: platform, Manifest: target, Config: children[0], Layers: children[1:]}, nil
 }
 
 // RegisterImage checks the selected manifest and its children, then registers

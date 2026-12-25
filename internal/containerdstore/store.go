@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"time"
 
 	leasesapi "github.com/containerd/containerd/api/services/leases/v1"
@@ -29,6 +30,10 @@ type Store struct {
 	content   content.Store
 	leases    leases.Manager
 	namespace string
+	mu        sync.Mutex
+	flights   map[fetchKey]*flight
+	workers   sync.WaitGroup
+	closing   bool
 }
 
 // Open creates a client for the containerd content and lease APIs over a Unix socket.
@@ -50,11 +55,19 @@ func Open(socket, namespace string) (*Store, error) {
 		content:   contentproxy.NewContentStore(conn),
 		leases:    leasesproxy.NewLeaseManager(leasesapi.NewLeasesClient(conn)),
 		namespace: namespace,
+		flights:   make(map[fetchKey]*flight),
 	}, nil
 }
 
-// Close closes the containerd connection.
+// Close stops pending acquisitions before closing the containerd connection.
 func (s *Store) Close() error {
+	s.mu.Lock()
+	s.closing = true
+	for _, f := range s.flights {
+		f.cancel()
+	}
+	s.mu.Unlock()
+	s.workers.Wait()
 	return s.conn.Close()
 }
 

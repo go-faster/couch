@@ -1,9 +1,10 @@
 //go:build integration
 
-package containerdstore_test
+package containerdstore
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,19 +24,17 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/require"
-
-	"github.com/go-faster/couch/internal/containerdstore"
 )
 
 func TestRegistryImage(t *testing.T) {
 	socket := startContainerd(t)
-	store, err := containerdstore.Open(socket, "registry-test")
+	store, err := Open(socket, "registry-test")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 
-	server, manifest, config, layer, requests := testRepository(t)
+	server, manifest, config, layer, requests := testRepository(t, nil)
 	host := server.Listener.Addr().String()
-	registry := containerdstore.Registry{Hosts: []string{host}, HTTPHost: host}
+	registry := Registry{Hosts: []string{host}, HTTPHost: host}
 	platform := ocispec.Platform{OS: "linux", Architecture: "amd64"}
 	ctx, release, err := store.Lease(t.Context())
 	require.NoError(t, err)
@@ -67,7 +66,7 @@ func TestRegistryImage(t *testing.T) {
 	require.EqualValues(t, 1, requests.layerGets.Load())
 	require.Equal(t, coldBytes, read)
 
-	_, _, err = store.FetchImage(ctx, containerdstore.Registry{}, host+"/sample:latest", platform, count)
+	_, _, err = store.FetchImage(ctx, Registry{}, host+"/sample:latest", platform, count)
 	require.ErrorContains(t, err, "is not configured")
 }
 
@@ -80,7 +79,11 @@ func startContainerd(t *testing.T) string {
 	if err != nil {
 		t.Skip("containerd is required for the registry integration test")
 	}
-	dir := t.TempDir()
+	// containerd also creates a .ttrpc socket. Long subtest names can
+	// exceed the Unix socket path limit when included in t.TempDir.
+	dir, err := os.MkdirTemp("", "couch-ctr-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
 	socket := filepath.Join(dir, "ctr.sock")
 	config := filepath.Join(dir, "config.toml")
 	require.NoError(t, os.WriteFile(config, []byte(`version = 3
@@ -129,9 +132,10 @@ type fixtureBlob struct {
 type registryRequests struct {
 	layerGets atomic.Int64
 	bytes     atomic.Uint64
+	root      ocispec.Descriptor
 }
 
-func testRepository(t *testing.T) (server *httptest.Server, manifest, config, layer ocispec.Descriptor, requests *registryRequests) {
+func testRepository(t *testing.T, onLayer func(http.ResponseWriter, *http.Request, int64, int64) bool) (server *httptest.Server, manifest, config, layer ocispec.Descriptor, requests *registryRequests) {
 	t.Helper()
 	content := make(map[string]fixtureBlob)
 	add := func(mediaType string, data []byte) ocispec.Descriptor {
@@ -147,8 +151,16 @@ func testRepository(t *testing.T) (server *httptest.Server, manifest, config, la
 	version := specs.Versioned{SchemaVersion: 2}
 	makeManifest := func(arch string) (ocispec.Descriptor, ocispec.Descriptor, ocispec.Descriptor) {
 		p := ocispec.Platform{OS: "linux", Architecture: arch}
-		layer := add(ocispec.MediaTypeImageLayer, []byte("layer-"+arch))
-		cfg := add(ocispec.MediaTypeImageConfig, encode(ocispec.Image{Platform: p}))
+		raw := []byte("layer-" + arch)
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		_, err := gz.Write(raw)
+		require.NoError(t, err)
+		require.NoError(t, gz.Close())
+		layer := add(ocispec.MediaTypeImageLayerGzip, compressed.Bytes())
+		cfg := add(ocispec.MediaTypeImageConfig, encode(ocispec.Image{
+			Platform: p, RootFS: ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{digest.FromBytes(raw)}},
+		}))
 		manifest := add(ocispec.MediaTypeImageManifest, encode(ocispec.Manifest{
 			Versioned: version, MediaType: ocispec.MediaTypeImageManifest, Config: cfg, Layers: []ocispec.Descriptor{layer},
 		}))
@@ -161,7 +173,12 @@ func testRepository(t *testing.T) (server *httptest.Server, manifest, config, la
 		Versioned: version, MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{arm64, amd64},
 	}))
 	content["latest"] = content[index.Digest.String()]
-	requests = &registryRequests{}
+	other := add(ocispec.MediaTypeImageManifest, encode(ocispec.Manifest{
+		Versioned: version, MediaType: ocispec.MediaTypeImageManifest, Config: config,
+		Layers: []ocispec.Descriptor{layer}, Annotations: map[string]string{"version": "other"},
+	}))
+	content["other"] = content[other.Digest.String()]
+	requests = &registryRequests{root: index}
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := path.Base(r.URL.Path)
 		object, ok := content[key]
@@ -169,13 +186,16 @@ func testRepository(t *testing.T) (server *httptest.Server, manifest, config, la
 			http.NotFound(w, r)
 			return
 		}
+		if r.Method == http.MethodGet && key == layer.Digest.String() {
+			n := requests.layerGets.Add(1)
+			if onLayer != nil && onLayer(w, r, n, object.desc.Size) {
+				return
+			}
+		}
 		w.Header().Set("Content-Type", object.desc.MediaType)
 		w.Header().Set("Content-Length", fmt.Sprint(object.desc.Size))
 		w.Header().Set("Docker-Content-Digest", object.desc.Digest.String())
 		if r.Method == http.MethodGet {
-			if key == layer.Digest.String() {
-				requests.layerGets.Add(1)
-			}
 			requests.bytes.Add(uint64(len(object.data)))
 			_, _ = io.Copy(w, bytes.NewReader(object.data))
 		}
