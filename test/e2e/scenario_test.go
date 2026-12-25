@@ -42,6 +42,11 @@ func (s *scenario) startContainerd(includeSender bool) {
 	if includeSender {
 		nodes = append(nodes, s.lab.sender)
 	}
+	s.startStores(nodes...)
+}
+
+func (s *scenario) startStores(nodes ...string) {
+	s.t.Helper()
 	for _, node := range nodes {
 		mustNode(s.t, node, "mkdir", "-p", s.dir)
 		startNodeProcess(s.t, s.lab.dir, node, s.dir, "containerd", "containerd",
@@ -69,11 +74,17 @@ func (s *scenario) pull(ctx context.Context, node string) error {
 func (s *scenario) startAgents() {
 	s.t.Helper()
 	for _, r := range s.lab.receivers {
-		args := []string{couchBinary, "agent", "-follow", "-coordinator", s.lab.address, "-id", r.id,
-			"-interface", "eth0", "-containerd-socket", s.socket, "-containerd-namespace", "couch",
-			"-staging-dir", s.dir, "-multicast-idle", "2s"}
-		s.startCouch(r.node, "agent", append(args, tlsFlags(r.id)...)...)
+		s.startAgent(r, s.socket, "couch")
 	}
+}
+
+func (s *scenario) startAgent(r receiver, socket, namespace string) {
+	s.t.Helper()
+	mustNode(s.t, r.node, "mkdir", "-p", s.dir)
+	args := []string{couchBinary, "agent", "-follow", "-coordinator", s.lab.address, "-id", r.id,
+		"-interface", "eth0", "-containerd-socket", socket, "-containerd-namespace", namespace,
+		"-staging-dir", s.dir, "-multicast-idle", "2s"}
+	s.startCouch(r.node, "agent", append(args, tlsFlags(r.id)...)...)
 }
 
 func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback bool) *nodeProcess {

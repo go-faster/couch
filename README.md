@@ -54,6 +54,7 @@ Use `couch agent -follow` with mTLS to receive jobs continuously.
 Set `-coalesce-window 500ms` on the mTLS daemon to share layers across
 overlapping jobs. See the [three-image lab](test/e2e/README.md).
 See the [containerd walkthrough](examples/containerd-image.md).
+For Kubernetes workloads, use the [kubelet and CRI walkthrough](examples/kubelet.md).
 Use the [fleet policy](examples/fleet.md) to authorize node roles and inspect
 directed multicast paths.
 For metrics, traces, and structured logs, see [Couch telemetry](examples/telemetry.md).
