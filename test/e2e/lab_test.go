@@ -255,29 +255,43 @@ type registryRead struct {
 	Bytes uint64 `json:"bytes"`
 }
 
-func (l *lab) registryReads(t *testing.T) map[string]registryRead {
+type registryEntry struct {
+	Method  string `json:"http.request.method"`
+	URI     string `json:"http.request.uri"`
+	Status  int    `json:"http.response.status"`
+	Written uint64 `json:"http.response.written"`
+}
+
+func (l *lab) registryLog(t *testing.T) []registryEntry {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	logs, err := exec.CommandContext(ctx, "docker", "logs", l.registry).CombinedOutput()
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(l.dir, "registry.log"), logs, 0o600))
-	reads := make(map[string]registryRead)
+	var entries []registryEntry
 	for line := range bytes.SplitSeq(logs, []byte("\n")) {
-		var entry struct {
-			Method  string `json:"http.request.method"`
-			URI     string `json:"http.request.uri"`
-			Status  int    `json:"http.response.status"`
-			Written uint64 `json:"http.response.written"`
+		var entry registryEntry
+		if json.Unmarshal(line, &entry) == nil && strings.HasPrefix(entry.URI, "/v2/") {
+			entries = append(entries, entry)
 		}
-		if json.Unmarshal(line, &entry) == nil && entry.Method == "GET" && strings.HasPrefix(entry.URI, "/v2/sample/") &&
-			(entry.Status == 200 || entry.Status == 206) {
-			digest := entry.URI[strings.LastIndexByte(entry.URI, '/')+1:]
-			read := reads[digest]
-			read.Gets++
-			read.Bytes += entry.Written
-			reads[digest] = read
+	}
+	return entries
+}
+
+func (l *lab) registryReads(t *testing.T) map[string]registryRead {
+	t.Helper()
+	reads := make(map[string]registryRead)
+	for _, entry := range l.registryLog(t) {
+		if entry.Method != "GET" || !strings.HasPrefix(entry.URI, "/v2/sample/") ||
+			(entry.Status != 200 && entry.Status != 206) {
+			continue
 		}
+		digest := entry.URI[strings.LastIndexByte(entry.URI, '/')+1:]
+		read := reads[digest]
+		read.Gets++
+		read.Bytes += entry.Written
+		reads[digest] = read
 	}
 	return reads
 }
