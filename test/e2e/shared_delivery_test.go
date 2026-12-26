@@ -21,9 +21,16 @@ import (
 func TestSharedImageDelivery(t *testing.T) {
 	lab := newLab(t, 3)
 	fixtures := lab.sharedImages(t)
-	for _, mode := range []string{"cold", "prewarmed", "canceled", "late", "interrupted", "mixed"} {
+	var baseline uint64
+	t.Run("independent", func(t *testing.T) {
+		baseline = independentPulls(t, lab, fixtures)
+	})
+	for _, mode := range []string{"cold", "warm", "prewarmed", "canceled", "late", "interrupted", "mixed", "unrelated"} {
 		t.Run(mode, func(t *testing.T) {
 			images := slices.Clone(fixtures)
+			if mode == "unrelated" {
+				images = []sharedFixture{fixtures[0], lab.unrelatedImage(t)}
+			}
 			s := newScenario(t, lab, "shared-"+mode)
 			s.window = "2s"
 			s.startContainerd(true)
@@ -45,15 +52,20 @@ func TestSharedImageDelivery(t *testing.T) {
 			}
 			s.startAgents()
 			s.startDaemon("daemon", "4s", "24", "60s", false)
+			if mode == "warm" {
+				var initial []string
+				for _, image := range images {
+					initial = append(initial, s.submitFixture(image))
+				}
+				for _, url := range initial {
+					require.Equal(t, jobs.Complete, s.awaitStatus(url).Phase)
+				}
+			}
 			before := lab.registryReads(t)
 			start := time.Now()
 			urls := make([]string, len(images))
 			for i, image := range images {
-				var ids []string
-				for _, receiver := range image.targets {
-					ids = append(ids, receiver.id)
-				}
-				urls[i] = s.submitImage(image.image, ids, true)
+				urls[i] = s.submitFixture(image)
 				if mode == "canceled" && i == 1 {
 					mustNode(t, lab.sender, append([]string{couchBinary, "cancel", "-job", urls[i]}, tlsFlags("operator")...)...)
 				}
@@ -65,6 +77,7 @@ func TestSharedImageDelivery(t *testing.T) {
 				}
 			}
 			seen := make(map[string]map[string]coordinator.StatusReport)
+			waves := make(map[string]jobs.SharedReport)
 			var accounted uint64
 			for i, image := range images {
 				status := s.awaitStatus(urls[i])
@@ -74,18 +87,22 @@ func TestSharedImageDelivery(t *testing.T) {
 				}
 				require.Equal(t, jobs.Complete, status.Phase, "%+v", status)
 				require.Equal(t, image.image, status.ResolvedImage)
-				require.Len(t, status.Transfers, 5)
+				require.Len(t, status.Transfers, len(image.manifest.Layers)+2)
 				require.Len(t, status.Attempts, 1)
+				require.NotNil(t, status.Shared)
+				waves[status.Attempts[0].ID] = *status.Shared
 				accounted += status.Attempts[0].OriginBytes
 				for _, report := range status.Transfers {
 					require.NotEmpty(t, report.Digest)
+					require.NotNil(t, report.Work)
+					require.Positive(t, report.Work.Subscribers)
 					if seen[report.Digest] == nil {
 						seen[report.Digest] = make(map[string]coordinator.StatusReport)
 					}
 					seen[report.Digest][report.TransferID] = report
 					for _, agent := range report.Agents {
 						require.Equal(t, coordinator.Complete, agent.Result)
-						cached := mode == "prewarmed" && agent.ID == lab.receivers[0].id
+						cached := mode == "warm" || mode == "prewarmed" && agent.ID == lab.receivers[0].id
 						if mode == "late" && i == 1 && (report.Digest == images[0].manifest.Layers[0].Digest.String() ||
 							report.Digest == images[0].manifest.Layers[1].Digest.String()) {
 							cached = true
@@ -111,6 +128,8 @@ func TestSharedImageDelivery(t *testing.T) {
 				}
 			}
 			var casts, repairs, originBytes uint64
+			var totalCasts, totalRepair, totalData, totalParity uint64
+			var gets int
 			for _, digest := range slices.Sorted(maps.Keys(seen)) {
 				read := after[digest]
 				read.Gets -= before[digest].Gets
@@ -124,18 +143,32 @@ func TestSharedImageDelivery(t *testing.T) {
 					read.Bytes += bytes
 				}
 				wantGets := 1
+				if mode == "warm" {
+					wantGets = 0
+				}
 				if digest == interrupted {
 					wantGets++
 				}
 				require.Equal(t, wantGets, read.Gets, "registry GETs for %s", digest)
 				originBytes += read.Bytes
+				gets += read.Gets
 				var logical, repair uint64
+				var blobGets int
+				var blobBytes uint64
 				for _, report := range seen[digest] {
+					blobGets += report.Work.RegistryGETs
+					blobBytes += report.Work.OriginBytes
+					totalData += report.DataBytes
+					totalParity += report.ParityBytes
 					if report.MulticastBytes > 0 {
 						logical++
 					}
 					repair += report.FallbackBytes
 				}
+				require.Equal(t, read.Gets, blobGets, "GETs for %s", digest)
+				require.Equal(t, read.Bytes, blobBytes, "origin bytes for %s", digest)
+				totalCasts += logical
+				totalRepair += repair
 				kind := "metadata"
 				if layerDigests[digest] {
 					kind = "layer"
@@ -145,12 +178,19 @@ func TestSharedImageDelivery(t *testing.T) {
 				t.Logf("%s %s GETs=%d bytes=%d casts=%d repair=%d", kind, digest, read.Gets, read.Bytes, logical, repair)
 			}
 			wantLayers := 5
-			if mode == "canceled" {
+			if mode == "canceled" || mode == "unrelated" {
 				wantLayers = 4
 			}
 			require.Len(t, layerDigests, wantLayers)
-			require.Len(t, seen, wantLayers+2*(wantLayers-2))
+			wantImages := len(images)
+			if mode == "canceled" {
+				wantImages--
+			}
+			require.Len(t, seen, wantLayers+2*wantImages)
 			wantCasts := uint64(wantLayers)
+			if mode == "warm" {
+				wantCasts = 0
+			}
 			if mode == "late" {
 				wantCasts += 2
 			}
@@ -166,6 +206,49 @@ func TestSharedImageDelivery(t *testing.T) {
 			}
 			require.Equal(t, wantCasts, casts)
 			require.Equal(t, originBytes, accounted)
+			var sum jobs.SharedReport
+			for _, wave := range waves {
+				require.Equal(t, wave.RequestedBytes-wave.UniqueBytes, wave.CoalescedBytes)
+				require.Positive(t, wave.QueueAge)
+				require.LessOrEqual(t, wave.PeakSlots, wave.SlotCapacity)
+				sum.RegistryGETs += wave.RegistryGETs
+				sum.OriginBytes += wave.OriginBytes
+				sum.RetryGETs += wave.RetryGETs
+				sum.RetryBytes += wave.RetryBytes
+				sum.Casts += wave.Casts
+				sum.DataBytes += wave.DataBytes
+				sum.ParityBytes += wave.ParityBytes
+				sum.FallbackBytes += wave.FallbackBytes
+				sum.CoalescedBytes += wave.CoalescedBytes
+				sum.RequestedBytes += wave.RequestedBytes
+				sum.UniqueBytes += wave.UniqueBytes
+				sum.StagedBytes += wave.StagedBytes
+			}
+			require.Equal(t, gets, sum.RegistryGETs)
+			require.Equal(t, originBytes, sum.OriginBytes)
+			require.EqualValues(t, totalCasts, sum.Casts)
+			require.Equal(t, totalData, sum.DataBytes)
+			require.Equal(t, totalParity, sum.ParityBytes)
+			require.Equal(t, totalRepair, sum.FallbackBytes)
+			if mode == "interrupted" {
+				require.Equal(t, 1, sum.RetryGETs)
+				require.EqualValues(t, images[0].manifest.Layers[1].Size, sum.RetryBytes)
+			} else {
+				require.Zero(t, sum.RetryGETs)
+			}
+			if mode == "cold" {
+				require.Equal(t, baseline, sum.RequestedBytes)
+				require.Equal(t, originBytes, sum.UniqueBytes)
+				require.Equal(t, baseline-originBytes, sum.CoalescedBytes)
+				t.Logf("independent bytes=%d shared bytes=%d saved by coalescing=%d", baseline, originBytes, sum.CoalescedBytes)
+			}
+			if mode == "warm" {
+				require.Zero(t, sum.StagedBytes)
+				require.Zero(t, sum.OriginBytes)
+			}
+			if mode == "unrelated" {
+				require.Zero(t, sum.CoalescedBytes)
+			}
 			t.Logf("%s distinct layers=%d casts=%d origin bytes=%d repair bytes=%d", mode, wantLayers, casts, originBytes, repairs)
 			if mode == "canceled" {
 				require.Equal(t, before[images[1].manifest.Layers[2].Digest.String()], after[images[1].manifest.Layers[2].Digest.String()])

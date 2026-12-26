@@ -14,25 +14,15 @@ import (
 	"github.com/go-faster/couch/internal/telemetry"
 )
 
-func observeAttempt(ctx context.Context, report AttemptReport) {
+func observeAttempt(ctx context.Context, report AttemptReport, shared bool) {
 	signals := telemetry.From(ctx)
 	if signals == nil {
 		return
 	}
 	outcome := attribute.String("outcome", string(report.Phase))
 	signals.Jobs.Add(ctx, 1, metric.WithAttributes(outcome))
-	for _, path := range []struct {
-		name string
-		size uint64
-	}{
-		{"origin", report.OriginBytes},
-		{"multicast_data", report.DataBytes},
-		{"multicast_parity", report.ParityBytes},
-		{"http_fallback", report.FallbackBytes},
-	} {
-		if path.size > 0 {
-			signals.DeliveryBytes.Add(ctx, int64(path.size), metric.WithAttributes(attribute.String("path", path.name)))
-		}
+	if !shared {
+		observeBytes(ctx, signals, report)
 	}
 	for _, phase := range []struct {
 		name string
@@ -60,4 +50,44 @@ func observeAttempt(ctx context.Context, report AttemptReport) {
 		zap.Duration("readiness", report.Timing.Readiness),
 		zap.Uint64("multicast_bytes", report.DataBytes+report.ParityBytes),
 		zap.Uint64("fallback_bytes", report.FallbackBytes))
+}
+
+func observeBytes(ctx context.Context, signals *telemetry.Signals, report AttemptReport) {
+	for _, path := range []struct {
+		name string
+		size uint64
+	}{
+		{"origin", report.OriginBytes},
+		{"multicast_data", report.DataBytes},
+		{"multicast_parity", report.ParityBytes},
+		{"http_fallback", report.FallbackBytes},
+	} {
+		if path.size > 0 {
+			signals.DeliveryBytes.Add(ctx, int64(path.size), metric.WithAttributes(attribute.String("path", path.name)))
+		}
+	}
+}
+
+func observeShared(ctx context.Context, work SharedReport) {
+	signals := telemetry.From(ctx)
+	if signals == nil {
+		return
+	}
+	observeBytes(ctx, signals, AttemptReport{
+		OriginBytes: work.OriginBytes, DataBytes: work.DataBytes,
+		ParityBytes: work.ParityBytes, FallbackBytes: work.FallbackBytes,
+	})
+	for _, item := range []struct {
+		name string
+		size uint64
+	}{
+		{"requested", work.RequestedBytes}, {"unique", work.UniqueBytes},
+		{"coalesced", work.CoalescedBytes}, {"retry", work.RetryBytes},
+	} {
+		signals.SharedBytes.Add(ctx, int64(item.size), metric.WithAttributes(attribute.String("kind", item.name)))
+	}
+	signals.RegistryGets.Add(ctx, int64(work.RegistryGETs-work.RetryGETs), metric.WithAttributes(attribute.String("kind", "initial")))
+	signals.RegistryGets.Add(ctx, int64(work.RetryGETs), metric.WithAttributes(attribute.String("kind", "retry")))
+	signals.LogicalCasts.Add(ctx, int64(work.Casts))
+	signals.AcquisitionPeak.Record(ctx, int64(work.PeakSlots))
 }

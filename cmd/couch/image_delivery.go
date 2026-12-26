@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/containerd/platforms"
 	"github.com/go-faster/sdk/zctx"
@@ -106,6 +107,7 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 }
 
 type imageDelivery struct {
+	account *sharedAccounting
 	fleet   *distributorFleet
 	plan    imageplan.Plan
 	store   *containerdstore.Store
@@ -118,7 +120,7 @@ type imageDelivery struct {
 type imageSession struct {
 	control  *coordinator.Session
 	start    chan struct{}
-	stage    func() error
+	stage    func(time.Time) error
 	staged   chan error
 	eligible func(string) bool
 }

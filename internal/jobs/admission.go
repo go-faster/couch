@@ -114,6 +114,7 @@ func (s *Service) publish(entry *job) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.jobs[entry.status.ID] = entry
+	entry.enqueued = time.Now()
 	s.queue <- entry
 }
 

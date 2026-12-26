@@ -47,6 +47,12 @@ receiver 3. The cold run checks nine layer references, five layer GETs and
 five casts. Configs and manifests are counted separately. The test starts
 every requested image and checks that unrelated images are absent.
 
+The independent baseline pulls one image per cold store. The shared run
+compares its registry bytes with that baseline and counts shared layers
+once per wave. A warm repeat checks that both registry and multicast
+payloads are zero. A separate pair of unrelated images has zero coalesced
+bytes.
+
 The other runs cover a prewarmed receiver, cancellation before dispatch,
 a late subscriber, a truncated registry response and a blocked multicast
 path. Each run reports GETs, bytes, casts and repair by digest, along with
