@@ -112,7 +112,9 @@ release:
     for the coordinator and agents.
 
     The `couch-operator-{{ .Version }}.tgz` Helm chart defaults to the matching
-    image. See the [operator guide](https://github.com/go-faster/couch/blob/v{{ .Version }}/docs/operator.md)
+    image. Install from the release archive or use
+    `oci://ghcr.io/go-faster/charts/couch-operator` with `--version {{ .Version }}`.
+    See the [operator guide](https://github.com/go-faster/couch/blob/v{{ .Version }}/docs/operator.md)
     for mTLS setup, prewarm requests and the optional Grafana dashboard.
 
 changelog:

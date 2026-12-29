@@ -6,6 +6,9 @@ for Debian, RPM, Alpine and Arch Linux. The GitHub release includes
 `checksums.txt` with SHA-256 checksums for all downloads.
 
 The release also includes `couch-operator-0.1.0.tgz` for `v0.1.0`.
+After publication, the chart job downloads that archive, verifies its
+checksum and pushes it to `oci://ghcr.io/go-faster/charts/couch-operator`.
+The chart version drops the leading `v` from the Git tag.
 The chart defaults to the matching Couch image tag. See the [operator guide](operator.md)
 and the [optional Grafana dashboard](telemetry.md#grafana-dashboard).
 
