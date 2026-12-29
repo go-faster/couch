@@ -35,6 +35,18 @@ creates one job and starts both pods without registry traffic. An image
 from an unlisted registry must fail. The test also checks that the operator
 cannot modify nodes or requests, read Secrets or list requests elsewhere.
 
+## Install and upgrade with Helm
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestHelmOperator$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+This test also requires Helm. It installs the [operator chart](../../deploy/helm/couch-operator/)
+with a locally built image, runs the same prewarm checks, upgrades to a second
+image tag and submits another request. It verifies that uninstall removes
+the operator and its RBAC while retaining requests, the CRD, the TLS Secret
+and the coordinator journal.
+
 ## Compare delivery paths
 
 ```sh

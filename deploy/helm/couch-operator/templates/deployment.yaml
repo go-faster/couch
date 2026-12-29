@@ -1,0 +1,70 @@
+{{- $url := required "coordinator.url is required" .Values.coordinator.url -}}
+{{- if not (hasPrefix "https://" $url) -}}
+{{- fail "coordinator.url must use HTTPS" -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "couch-operator.selector" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "couch-operator.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "couch-operator.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "couch-operator.serviceAccount" . }}
+      nodeSelector:
+        kubernetes.io/os: linux
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: {{ include "couch-operator.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/couch-operator"]
+          args:
+            - -namespace={{ .Release.Namespace }}
+            - {{ printf "-coordinator=%s" $url | quote }}
+            - -tls-cert=/etc/couch/tls/tls.crt
+            - -tls-key=/etc/couch/tls/tls.key
+            - -tls-ca=/etc/couch/tls/ca.crt
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/couch/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ required "tls.secretName is required" .Values.tls.secretName }}
+            defaultMode: 0440

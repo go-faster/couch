@@ -1,0 +1,23 @@
+# Use a Couch image containing /usr/local/bin/couch-operator.
+image:
+  repository: ghcr.io/go-faster/couch
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+coordinator:
+  url: ""
+
+tls:
+  secretName: couch-operator-tls
+
+serviceAccount:
+  create: true
+  name: ""
+
+rbac:
+  create: true
+
+resources: {}
+extraEnv: []

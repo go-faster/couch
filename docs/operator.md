@@ -13,6 +13,46 @@ images from registries permitted by the coordinator. The operator needs
 `imageprewarms/status` in that namespace. It also needs cluster-wide
 `list` on nodes. Mount the client certificate, key and CA as files.
 
+## Install with Helm
+
+The [chart](../deploy/helm/couch-operator/) installs the operator in its
+release namespace. It uses the existing coordinator and a Secret containing
+the operator's certificate, key and CA. Use the same namespace for requests.
+
+```sh
+kubectl -n couch-system create secret generic couch-operator-tls \
+  --from-file=tls.crt=operator.pem --from-file=tls.key=operator.key --from-file=ca.crt=ca.pem
+helm upgrade --install couch-operator deploy/helm/couch-operator \
+  --namespace couch-system --wait --timeout 2m \
+  --set-string coordinator.url="$COORDINATOR" \
+  --set-string image.tag="$COUCH_VERSION" \
+  --set-string tls.secretName=couch-operator-tls
+```
+
+Set `COUCH_VERSION` to a version of the Couch image containing
+`/usr/local/bin/couch-operator`. To pin an immutable image, use `image.digest=sha256:…` in
+place of `image.tag`. For a private registry, set `image.repository` and
+`imagePullSecrets` in a values file. The chart creates its own service account
+and RBAC by default. To use an existing account, set
+`serviceAccount.create=false` and `serviceAccount.name`. Set
+`rbac.create=false` if you manage its permissions separately.
+
+Upgrade with the same command and a new image version. Helm installs the
+CRD on first install. Apply any later CRD changes separately before upgrading.
+After replacing the TLS Secret, restart the Deployment to reload the files.
+
+```sh
+kubectl -n couch-system rollout restart deployment/couch-operator
+helm uninstall couch-operator --namespace couch-system --wait
+```
+
+Uninstall removes the operator and its chart-managed RBAC and service
+account. The CRD, requests, external Secret, coordinator journal and
+prewarmed images remain. Reinstalling the operator resumes existing requests.
+Deleting the CRD removes all ImagePrewarm objects in every namespace.
+
+## Run the operator directly
+
 Install the [CRD](../deploy/helm/couch-operator/crds/imageprewarm.yaml) and
 start the operator with the service account's in-cluster credentials. For
 a local process, pass the path to a restricted kubeconfig.
