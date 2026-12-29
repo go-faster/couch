@@ -24,6 +24,8 @@ type Registry struct {
 	HTTPHost string
 	User     string
 	Password string
+	// OnResolve runs after selecting a platform manifest, before fetching layers.
+	OnResolve func(string) error
 	// OnGet observes a completed registry GET body, including short reads.
 	// It may be called concurrently. Authentication exchanges are excluded.
 	OnGet func(RegistryGET)
@@ -42,6 +44,11 @@ func (s *Store) FetchImage(ctx context.Context, registry Registry, name string, 
 	image, err := s.ResolveRegistryImage(ctx, registry, name, platform, count)
 	if err != nil {
 		return "", nil, err
+	}
+	if registry.OnResolve != nil {
+		if err := registry.OnResolve(image.graph.Pinned); err != nil {
+			return "", nil, err
+		}
 	}
 	for _, layer := range image.graph.Layers {
 		if err := image.acquire(ctx, image.access.repository, layer); err != nil {

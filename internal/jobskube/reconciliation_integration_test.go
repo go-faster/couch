@@ -61,7 +61,7 @@ func TestKubernetesLostAdmission(t *testing.T) {
 	require.Len(t, state.Jobs, 1)
 
 	runs := 0
-	recovered, err := jobs.NewDurable(ctx, time.Minute, func(context.Context, jobs.Request) (*jobs.Delivery, error) {
+	recovered, err := jobs.NewDurable(ctx, time.Minute, func(context.Context, jobs.Preparation) (*jobs.Delivery, error) {
 		return preparedDelivery("pinned", jobs.Blob{Digest: "sha256:example", Size: 1}, func() error {
 			runs++
 			return nil
@@ -115,7 +115,7 @@ func TestJournalWorker(t *testing.T) {
 	if stage == "completion" {
 		journal = completionBarrier{Journal: j}
 	}
-	s, err := jobs.NewDurable(t.Context(), time.Minute, func(context.Context, jobs.Request) (*jobs.Delivery, error) {
+	s, err := jobs.NewDurable(t.Context(), time.Minute, func(context.Context, jobs.Preparation) (*jobs.Delivery, error) {
 		if stage == "prepare" {
 			crashPoint()
 		}

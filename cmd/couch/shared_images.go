@@ -42,9 +42,7 @@ func (s imageSource) resolveShared(job jobs.Submission) (*sharedImage, error) {
 		image.blobs, err = s.store.ResolveImage(job.Context, req.Image, platform)
 		return image, err
 	}
-	image.source, err = s.store.ResolveRegistryImage(job.Context, s.registry, req.Image, platform, func(n uint64) {
-		jobs.RecordOriginBytes(job.Context, n)
-	})
+	image.source, err = s.store.ResolveRegistryImage(job.Context, s.registry, req.Image, platform, job.RecordOriginBytes)
 	if err != nil {
 		return nil, err
 	}

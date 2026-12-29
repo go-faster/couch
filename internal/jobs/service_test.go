@@ -31,9 +31,9 @@ func TestJobsRunInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		unblock := make(chan struct{})
 		var started, released []string
-		service := New(time.Minute, func(ctx context.Context, req Request) (*Delivery, error) {
+		service := New(time.Minute, func(ctx context.Context, req Preparation) (*Delivery, error) {
 			if req.Image == "broken" {
-				RecordOriginBytes(ctx, 32)
+				req.RecordOriginBytes(32)
 				return nil, errors.New("source image missing")
 			}
 			return &Delivery{

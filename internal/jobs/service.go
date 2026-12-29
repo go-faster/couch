@@ -84,9 +84,18 @@ type job struct {
 	enqueued time.Time
 }
 
+// Preparation carries one attempt's request and registry callbacks.
+type Preparation struct {
+	Request
+	// OnResolve persists a durable job's selected manifest before layer downloads.
+	OnResolve func(string) error
+	// RecordOriginBytes counts registry response bodies for this attempt.
+	RecordOriginBytes func(uint64)
+}
+
 // Service runs queued image jobs serially and retains recent terminal status.
 type Service struct {
-	prepare   func(context.Context, Request) (*Delivery, error)
+	prepare   func(context.Context, Preparation) (*Delivery, error)
 	timeout   time.Duration
 	queue     chan *job
 	journal   Journal
@@ -106,7 +115,7 @@ type Service struct {
 }
 
 // New constructs a service with a deadline for each active job.
-func New(timeout time.Duration, prepare func(context.Context, Request) (*Delivery, error)) *Service {
+func New(timeout time.Duration, prepare func(context.Context, Preparation) (*Delivery, error)) *Service {
 	return &Service{
 		prepare: prepare,
 		timeout: timeout,
@@ -169,9 +178,9 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		if err := waitForExpiry(parent, previous.ExpiresAt); err != nil {
 			return err
 		}
-		if request.Registry {
-			request.Image = entry.status.ResolvedImage
-		}
+	}
+	if request.Registry && entry.status.ResolvedImage != "" {
+		request.Image = entry.status.ResolvedImage
 	}
 	if entry.record.Runs >= maxRuns {
 		return s.finishPreparation(parent, entry, errors.New("job exhausted its restart retry budget"))
@@ -197,7 +206,13 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 	entry.account = account
 	s.mu.Unlock()
 
-	delivery, err := s.prepare(context.WithValue(ctx, accountingKey{}, account), request)
+	prep := Preparation{Request: request, RecordOriginBytes: account.recordOriginBytes}
+	if s.journal != nil && request.Registry {
+		prep.OnResolve = func(image string) error {
+			return s.pinRegistryImage(ctx, entry, image)
+		}
+	}
+	delivery, err := s.prepare(ctx, prep)
 	account.preparation.Store(int64(time.Since(account.start)))
 	if parent.Err() != nil {
 		if delivery != nil {
@@ -206,6 +221,10 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		return parent.Err()
 	}
 	if err != nil {
+		return s.finishPreparation(parent, entry, err)
+	}
+	if request.Registry && entry.record.Status.ResolvedImage != "" && delivery.ResolvedImage != entry.record.Status.ResolvedImage {
+		err := errors.Join(errors.New("registry image changed after resolution"), delivery.Close())
 		return s.finishPreparation(parent, entry, err)
 	}
 	if previous != nil && !sameBlobs(previous.Blobs, delivery.Blobs) {

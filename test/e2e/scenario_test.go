@@ -172,8 +172,13 @@ func (s *scenario) awaitStatus(job string) jobs.Status {
 
 func (s *scenario) runImage() {
 	s.t.Helper()
+	s.runImageRef(s.lab.image)
+}
+
+func (s *scenario) runImageRef(image string) {
+	s.t.Helper()
 	require.NoError(s.t, s.onReceivers(func(ctx context.Context, node string) error {
-		out, err := s.ctr(ctx, node, "run", "--rm", "--snapshotter", "native", s.lab.image, "couch-e2e")
+		out, err := s.ctr(ctx, node, "run", "--rm", "--snapshotter", "native", image, "couch-e2e")
 		if err != nil {
 			return err
 		}
@@ -295,6 +300,15 @@ func (s *scenario) restart() jobs.Status {
 	require.NoError(s.t, err)
 	require.Equal(s.t, jobs.Running, recovered.Phase)
 	require.Empty(s.t, recovered.Transfers, "job dispatched before the original reservation expired")
+	worker := s.lab.receivers[0]
+	old, err := (jobs.Offer{ID: recovered.ID, Attempt: previous.ID}).JobURL(s.lab.address)
+	require.NoError(s.t, err)
+	endpoint, err := jobs.DeliveryURL(old)
+	require.NoError(s.t, err)
+	code := mustNode(s.t, worker.node, "curl", "--silent", "--output", "/dev/null", "--write-out", "%{http_code}",
+		"--cacert", nodeDir+"/ca.pem", "--cert", nodeDir+"/"+worker.id+".pem", "--key", nodeDir+"/"+worker.id+".key",
+		endpoint+"/v1/image")
+	require.Equal(s.t, "410", code, "an old offer must be fenced during recovery")
 	status := s.complete(job)
 	for _, transfer := range status.Transfers {
 		require.False(s.t, slices.ContainsFunc(previous.Blobs, func(blob jobs.Blob) bool {
@@ -310,6 +324,14 @@ func (s *scenario) restart() jobs.Status {
 	require.Positive(s.t, status.Attempts[0].OriginBytes)
 	require.Positive(s.t, status.Attempts[0].DataBytes)
 	require.Zero(s.t, status.Attempts[1].OriginBytes)
+	require.NotEqual(s.t, previous.ID, status.Attempts[1].ID)
+	require.Equal(s.t, jobs.Complete, status.Attempts[1].Phase)
+	for _, report := range status.Transfers {
+		require.Len(s.t, report.Agents, len(s.lab.receivers))
+		for _, agent := range report.Agents {
+			require.Equal(s.t, coordinator.Complete, agent.Result)
+		}
+	}
 	s.runImage()
 	return status
 }

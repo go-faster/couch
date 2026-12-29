@@ -12,10 +12,11 @@ import (
 
 // Submission supplies one job's immutable requirements and cancellation.
 type Submission struct {
-	ID       string
-	Request  Request
-	Context  context.Context
-	QueueAge time.Duration
+	ID                string
+	Request           Request
+	Context           context.Context
+	QueueAge          time.Duration
+	RecordOriginBytes func(uint64)
 }
 
 // BatchDelivery has one physical execution and independent job projections.
@@ -105,8 +106,9 @@ func (s *Service) runShared(parent context.Context, first *job) {
 		entry.cancel = stop
 		requests = append(requests, Submission{
 			ID: entry.status.ID, Request: entry.status.Request,
-			QueueAge: time.Since(entry.enqueued),
-			Context:  context.WithValue(jobCtx, accountingKey{}, entry.account),
+			QueueAge:          time.Since(entry.enqueued),
+			Context:           jobCtx,
+			RecordOriginBytes: entry.account.recordOriginBytes,
 		})
 	}
 	s.mu.Unlock()

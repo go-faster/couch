@@ -29,8 +29,8 @@ func TestJobTelemetry(t *testing.T) {
 	tracers := trace.NewTracerProvider(trace.WithSpanProcessor(spans))
 	ctx, err := telemetry.With(t.Context(), meters, tracers)
 	require.NoError(t, err)
-	service := New(time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
-		RecordOriginBytes(ctx, 32)
+	service := New(time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
+		req.RecordOriginBytes(32)
 		return nil, errors.New("private registry detail")
 	})
 	id, err := service.enqueue(ctx, Request{Image: "private.example/image", Agents: []string{"private-agent"}}, "")

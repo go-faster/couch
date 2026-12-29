@@ -41,7 +41,8 @@ type imageSource struct {
 	limitFallback bool
 }
 
-func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Delivery, retErr error) {
+func (s imageSource) prepare(ctx context.Context, prep jobs.Preparation) (_ *jobs.Delivery, retErr error) {
+	req := prep.Request
 	if err := s.fleet.authorize(req.Agents, req.Registry); err != nil {
 		return nil, err
 	}
@@ -63,9 +64,8 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	var blobs []ocispec.Descriptor
 	sourceCtx, sourceSpan := telemetry.Start(ctx, "couch.source.prepare")
 	if req.Registry {
-		name, blobs, err = s.store.FetchImage(sourceCtx, s.registry, req.Image, platform, func(size uint64) {
-			jobs.RecordOriginBytes(ctx, size)
-		})
+		s.registry.OnResolve = prep.OnResolve
+		name, blobs, err = s.store.FetchImage(sourceCtx, s.registry, req.Image, platform, prep.RecordOriginBytes)
 	} else {
 		blobs, err = s.store.ResolveImage(sourceCtx, name, platform)
 	}

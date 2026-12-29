@@ -26,7 +26,7 @@ func TestAuthenticatedOffers(t *testing.T) {
 
 	ca, key := newCA(t)
 	started := make(chan struct{})
-	service := New(time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+	service := New(time.Minute, func(ctx context.Context, _ Preparation) (*Delivery, error) {
 		return &Delivery{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)

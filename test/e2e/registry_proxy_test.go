@@ -31,8 +31,20 @@ func TestRegistryProxy(t *testing.T) {
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	digest := os.Getenv("COUCH_TEST_INTERRUPT_DIGEST")
-	var interrupted atomic.Bool
+	hold := os.Getenv("COUCH_TEST_HOLD_DIGEST")
+	var interrupted, held atomic.Bool
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" {
+			if !held.Load() {
+				http.NotFound(w, r)
+			}
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v2/sample/blobs/"+hold && held.CompareAndSwap(false, true) {
+			// A crash closes the first request. The retry can read the layer normally.
+			<-r.Context().Done()
+			return
+		}
 		if r.URL.Path == "/interrupted" {
 			if interrupted.Load() {
 				_, _ = fmt.Fprint(w, interruptedBytes)
@@ -58,6 +70,11 @@ func TestRegistryProxy(t *testing.T) {
 
 func (s *scenario) interruptLayer(digest string) {
 	s.t.Helper()
+	s.startRegistryProxy("COUCH_TEST_INTERRUPT_DIGEST=" + digest)
+}
+
+func (s *scenario) startRegistryProxy(fault string) {
+	s.t.Helper()
 	const binary = "registry-proxy"
 	cmd := exec.CommandContext(s.t.Context(), "go", "test", "-c", "-tags=integration", "-o", filepath.Join(s.lab.dir, binary), ".")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTMPDIR="+s.lab.dir)
@@ -67,7 +84,7 @@ func (s *scenario) interruptLayer(digest string) {
 	mustNode(s.t, s.lab.sender, "chmod", "0700", nodeDir+"/"+binary)
 	s.origin = "127.0.0.1:5001"
 	startNodeProcess(s.t, s.lab.dir, s.lab.sender, s.dir, "proxy", "env", "COUCH_TEST_PROXY_TARGET="+s.lab.origin,
-		"COUCH_TEST_INTERRUPT_DIGEST="+digest, nodeDir+"/"+binary, "-test.run=^TestRegistryProxy$")
+		fault, nodeDir+"/"+binary, "-test.run=^TestRegistryProxy$")
 	waitFor(s.t, 10*time.Second, "registry proxy", func(ctx context.Context) (bool, error) {
 		_, err := nodeCommand(ctx, s.lab.sender, "curl", "--fail", "--silent", "http://"+s.origin+"/v2/")
 		return err == nil, err

@@ -46,7 +46,7 @@ func TestKubernetesJournalRecovery(t *testing.T) {
 	const group = "239.255.42.99:5000"
 	blob := jobs.Blob{Digest: "sha256:selected", Size: 700, Group: group, TransferID: "first"}
 	started := make(chan struct{})
-	first, err := jobs.NewDurable(ctx, time.Minute, func(activeCtx context.Context, _ jobs.Request) (*jobs.Delivery, error) {
+	first, err := jobs.NewDurable(ctx, time.Minute, func(activeCtx context.Context, _ jobs.Preparation) (*jobs.Delivery, error) {
 		return preparedDelivery(pinned, blob, func() error {
 			close(started)
 			<-activeCtx.Done()
@@ -94,7 +94,7 @@ func TestKubernetesJournalRecovery(t *testing.T) {
 	require.NoError(t, journal.Save(ctx, state))
 
 	prepared := make(chan string, 2)
-	recovered, err := jobs.NewDurable(ctx, time.Minute, func(activeCtx context.Context, req jobs.Request) (*jobs.Delivery, error) {
+	recovered, err := jobs.NewDurable(ctx, time.Minute, func(activeCtx context.Context, req jobs.Preparation) (*jobs.Delivery, error) {
 		retryBlob := blob
 		retryBlob.TransferID = "retry"
 		return preparedDelivery(pinned, retryBlob, func() error {
