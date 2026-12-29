@@ -51,8 +51,16 @@ jobs:
       go-version-file: go.mod
       golangci-lint-args: --build-tags integration
   commit:
-    if: github.event_name == 'pull_request'
-    uses: go-faster/x/.github/workflows/commit.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
   codeql:
     # Private repositories need GitHub Code Security for code scanning.
     if: ${{ !github.event.repository.private || vars.COUCH_CODEQL == 'true' }}
