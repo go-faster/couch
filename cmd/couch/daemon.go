@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -28,6 +29,7 @@ func daemon(ctx context.Context, args []string) error {
 	namespace := flags.String("containerd-namespace", "default", "source containerd namespace")
 	groupName := flags.String("group", "239.255.42.99:5000", "IPv4 multicast address and port")
 	fec := flags.Bool("fec", false, "add Reed–Solomon parity packets")
+	encrypt := flags.Bool("encrypt-multicast", false, "protect image multicast with signed sessions and AES-256-GCM (requires mTLS)")
 	jobTimeout := flags.Duration("job-timeout", 10*time.Minute, "maximum time for an active image job")
 	window := flags.Duration("coalesce-window", 0, "group overlapping image jobs within this window (requires mTLS)")
 	journalName := flags.String("kube-journal", "", "use this Kubernetes ConfigMap as the durable job journal")
@@ -61,6 +63,9 @@ func daemon(ctx context.Context, args []string) error {
 	if *window > 0 && (!tlsFiles.Enabled() || *journalName != "") {
 		return errors.New("shared delivery requires mTLS and an in-memory scheduler")
 	}
+	if *encrypt && !tlsFiles.Enabled() {
+		return errors.New("encrypted multicast requires mTLS")
+	}
 	group, err := netip.ParseAddrPort(*groupName)
 	if err != nil {
 		return fmt.Errorf("parse multicast address: %w", err)
@@ -89,6 +94,13 @@ func daemon(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if *encrypt {
+		signer, ok := tlsConfig.Certificates[0].PrivateKey.(crypto.Signer)
+		if !ok {
+			return errors.New("encrypted multicast requires a signing certificate")
+		}
+		source.signer = signer
 	}
 	source.fleet, err = fleetConfig.configure(tlsConfig, source.sender)
 	if err != nil {

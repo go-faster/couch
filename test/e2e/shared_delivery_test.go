@@ -93,6 +93,7 @@ func TestSharedImageDelivery(t *testing.T) {
 				waves[status.Attempts[0].ID] = *status.Shared
 				accounted += status.Attempts[0].OriginBytes
 				for _, report := range status.Transfers {
+					require.True(t, report.Encrypted)
 					require.NotEmpty(t, report.Digest)
 					require.NotNil(t, report.Work)
 					require.Positive(t, report.Work.Subscribers)

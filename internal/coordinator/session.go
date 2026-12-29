@@ -3,6 +3,7 @@ package coordinator
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -56,6 +57,7 @@ type StatusReport struct {
 	ProbesSent     uint32         `json:"probes_sent"`
 	ProbeError     string         `json:"probe_error,omitempty"`
 	FallbackOnly   bool           `json:"fallback_only,omitempty"`
+	Encrypted      bool           `json:"encrypted,omitempty"`
 	MulticastBytes uint64         `json:"multicast_bytes,omitempty"`
 	DataBytes      uint64         `json:"multicast_data_bytes,omitempty"`
 	ParityBytes    uint64         `json:"multicast_parity_bytes,omitempty"`
@@ -97,6 +99,9 @@ const (
 // Session coordinates one transfer to a fixed set of agents.
 type Session struct {
 	manifest    []byte
+	encrypted   bool
+	grant       []byte
+	protection  *protocol.Protection
 	id          protocol.TransferID
 	transferID  string
 	group       netip.AddrPort
@@ -131,6 +136,29 @@ type Session struct {
 
 // NewSession registers the targets and serializes the transfer manifest.
 func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
+	if manifest.Encrypted {
+		return nil, errors.New("protected transfer requires a signing key")
+	}
+	return newSession(manifest, agents)
+}
+
+// NewProtectedSession creates a signed per-blob grant for authorized targets.
+func NewProtectedSession(manifest protocol.Manifest, agents []string, expires time.Time, signer crypto.Signer) (*Session, error) {
+	s, err := newSession(manifest, agents)
+	if err != nil {
+		return nil, err
+	}
+	s.protection, s.grant, err = protocol.NewGrant(manifest, expires, signer)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Protection returns the sender's group cipher for the current transfer.
+func (s *Session) Protection() *protocol.Protection { return s.protection }
+
+func newSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	byID, err := agentIndexes(agents)
 	if err != nil {
 		return nil, err
@@ -141,6 +169,7 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	}
 	s := &Session{
 		manifest:   data.Bytes(),
+		encrypted:  manifest.Encrypted,
 		id:         manifest.TransferID,
 		transferID: fmt.Sprintf("%x", manifest.TransferID),
 		group:      manifest.Group,
@@ -323,6 +352,7 @@ func (s *Session) StatusReport() StatusReport {
 		ProbesSent:     s.probesSent,
 		ProbeError:     s.probeError,
 		FallbackOnly:   s.fallbackOnly,
+		Encrypted:      s.encrypted,
 		MulticastBytes: data + parity,
 		DataBytes:      data,
 		ParityBytes:    parity,
@@ -336,6 +366,9 @@ func (s *Session) setPhase(phase Phase) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.transition(phase, time.Now())
+	if phase == Finished {
+		s.grant = nil
+	}
 }
 
 func (s *Session) markReady(index int) {

@@ -24,6 +24,7 @@ type Manifest struct {
 	Size       int64
 	Digest     [sha256.Size]byte
 	FEC        string
+	Encrypted  bool
 }
 
 type manifestJSON struct {
@@ -50,8 +51,12 @@ func (m Manifest) Write(w io.Writer) error {
 	if err := m.validate(); err != nil {
 		return err
 	}
+	version := Version
+	if m.Encrypted {
+		version = protectedVersion
+	}
 	return json.NewEncoder(w).Encode(manifestJSON{
-		Version:    Version,
+		Version:    version,
 		TransferID: hex.EncodeToString(m.TransferID[:]),
 		Group:      m.Group,
 		Size:       &m.Size,
@@ -73,7 +78,7 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return Manifest{}, err
 	}
-	if wire.Version != Version {
+	if wire.Version != Version && wire.Version != protectedVersion {
 		return Manifest{}, fmt.Errorf("unsupported manifest version %d", wire.Version)
 	}
 	if wire.Size == nil {
@@ -94,6 +99,7 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 		Size:       *wire.Size,
 		Digest:     [sha256.Size]byte(digest),
 		FEC:        wire.FEC,
+		Encrypted:  wire.Version == protectedVersion,
 	}
 	if err := m.validate(); err != nil {
 		return Manifest{}, err
@@ -106,8 +112,15 @@ func (m Manifest) validate() error {
 	if !addr.Is4() || !addr.IsMulticast() || m.Group.Port() == 0 {
 		return fmt.Errorf("expected an IPv4 multicast address with a port, got %v", m.Group)
 	}
-	if m.Size < 0 || m.Size > maxBlobSize {
-		return fmt.Errorf("blob size %d outside [0, %d]", m.Size, maxBlobSize)
+	limit := maxBlobSize
+	if m.Encrypted {
+		limit = int64(math.MaxUint32) * int64(m.ChunkSize())
+	}
+	if m.Size < 0 || m.Size > limit {
+		return fmt.Errorf("blob size %d outside [0, %d]", m.Size, limit)
+	}
+	if m.Encrypted && uint64(m.ChunkCount())+uint64(m.FECBlockCount())*FECParityShards > maxMessages {
+		return errors.New("protected transfer exceeds the per-key packet limit")
 	}
 	if m.FEC != "" && m.FEC != ReedSolomon {
 		return fmt.Errorf("unsupported FEC profile %q", m.FEC)
@@ -115,13 +128,23 @@ func (m Manifest) validate() error {
 	return nil
 }
 
+// ChunkSize returns the maximum data payload after framing and authentication.
+func (m Manifest) ChunkSize() int {
+	if m.Encrypted {
+		return ChunkSize - protectionOverhead
+	}
+	return ChunkSize
+}
+
 // ChunkCount returns the number of data chunks in the blob.
 func (m Manifest) ChunkCount() uint32 {
-	return uint32((m.Size + ChunkSize - 1) / ChunkSize)
+	size := int64(m.ChunkSize())
+	return uint32((m.Size + size - 1) / size)
 }
 
 // ChunkLen returns the payload length for sequence, or zero past the end.
 func (m Manifest) ChunkLen(sequence uint32) int {
-	remaining := m.Size - int64(sequence)*ChunkSize
-	return int(max(0, min(ChunkSize, remaining)))
+	size := int64(m.ChunkSize())
+	remaining := m.Size - int64(sequence)*size
+	return int(max(0, min(size, remaining)))
 }

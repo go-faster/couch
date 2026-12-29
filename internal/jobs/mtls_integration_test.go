@@ -4,14 +4,18 @@ package jobs
 
 import (
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +23,55 @@ import (
 
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/mtls"
+	"github.com/go-faster/couch/internal/protocol"
 )
+
+func TestProtectedGrant(t *testing.T) {
+	t.Parallel()
+
+	ca, key := newCA(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	m, err := protocol.NewManifest(netip.MustParseAddrPort("239.255.42.99:5000"), 5, sha256.Sum256([]byte("couch")))
+	require.NoError(t, err)
+	m.Encrypted = true
+	var server *httptest.Server
+	session := sync.OnceValues(func() (*coordinator.Session, error) {
+		signer := server.TLS.Certificates[0].PrivateKey.(crypto.Signer)
+		return coordinator.NewProtectedSession(m, []string{"alice"}, time.Now().Add(time.Minute), signer)
+	})
+	server = httptest.NewUnstartedServer(mtls.Authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, err := session()
+		if err != nil {
+			http.Error(w, "session failed", http.StatusInternalServerError)
+			return
+		}
+		s.Handler(nil).ServeHTTP(w, r)
+	})))
+	server.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, MinVersion: tls.VersionTLS13}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	client := func(uri string) *coordinator.Client {
+		transport := server.Client().Transport.(*http.Transport).Clone()
+		transport.TLSClientConfig.Certificates = []tls.Certificate{newLeaf(t, ca, key, uri)}
+		t.Cleanup(transport.CloseIdleConnections)
+		c, err := coordinator.NewClient(server.URL, "alice", &http.Client{Transport: transport})
+		require.NoError(t, err)
+		return c
+	}
+	alice := client("spiffe://couch/agent/alice")
+	got, err := alice.ProtectedManifest(t.Context(), m)
+	require.NoError(t, err)
+	require.True(t, got.Matches(m))
+	for _, uri := range []string{"spiffe://couch/agent/bob", "spiffe://couch/operator/admin"} {
+		_, err := client(uri).ProtectedManifest(t.Context(), m)
+		require.ErrorContains(t, err, "404")
+	}
+	require.NoError(t, alice.Report(t.Context(), m.TransferID, coordinator.Complete))
+	_, err = alice.ProtectedManifest(t.Context(), m)
+	require.ErrorContains(t, err, "410")
+}
 
 func TestAuthenticatedOffers(t *testing.T) {
 	t.Parallel()

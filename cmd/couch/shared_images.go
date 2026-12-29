@@ -132,7 +132,7 @@ func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batc
 		return nil
 	}
 	last := descriptors[len(descriptors)-1]
-	plan, err := imageplan.New(owners[last.Digest][0].name, s.group, s.profile, descriptors)
+	plan, err := s.newPlan(owners[last.Digest][0].name, descriptors)
 	if err != nil {
 		return err
 	}
@@ -154,7 +154,7 @@ func (s imageSource) planShared(ctx context.Context, images []*sharedImage, batc
 	if s.limitFallback {
 		limiter = s.sender.newLimiter()
 	}
-	d, err := buildDelivery(plan, slices.Sorted(maps.Keys(views)), s.store, limiter, s.fleet, views)
+	d, err := s.buildDelivery(ctx, plan, slices.Sorted(maps.Keys(views)), limiter, views)
 	if err != nil {
 		return err
 	}

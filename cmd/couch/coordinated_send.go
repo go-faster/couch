@@ -101,5 +101,5 @@ func (s *multicastSender) cast(ctx context.Context, blob sessionSend) error {
 	if limiter == nil {
 		limiter = s.options.newLimiter()
 	}
-	return s.options.send(ctx, s.conn, blob.manifest, src, limiter, blob.session.RecordMulticastBytes)
+	return s.options.send(ctx, s.conn, blob.manifest, blob.session.Protection(), src, limiter, blob.session.RecordMulticastBytes)
 }

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"github.com/go-faster/couch/internal/protocol"
 )
 
 // RangeRequest identifies a byte range of a blob. Size is the complete blob size.
@@ -58,8 +56,8 @@ func (r Receiver) repair(ctx context.Context, blob *partialBlob) error {
 		for sequence < total && !blob.contains(sequence) {
 			sequence++
 		}
-		offset := int64(first) * protocol.ChunkSize
-		end := min(m.Size, int64(sequence)*protocol.ChunkSize)
+		offset := int64(first) * int64(m.ChunkSize())
+		end := min(m.Size, int64(sequence)*int64(m.ChunkSize()))
 		if err := r.fetch(ctx, blob, offset, end-offset); err != nil {
 			return err
 		}

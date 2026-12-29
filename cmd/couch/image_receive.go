@@ -49,6 +49,14 @@ func (o agentOptions) receiveJob(ctx context.Context, jobURL, id string, timeout
 	if err != nil {
 		return fmt.Errorf("get image plan: %w", err)
 	}
+	for _, m := range plan.Transfers {
+		if o.requireEncryption && !m.Encrypted {
+			return errors.New("image job does not require encrypted multicast")
+		}
+		if m.Encrypted && (!o.authenticated || o.fallbackURL != "") {
+			return errors.New("protected delivery requires mTLS and coordinator repair")
+		}
+	}
 	// Tie the lease to the command rather than the bounded setup request.
 	leaseCtx, release, err := store.Lease(ctx)
 	if err != nil {
@@ -109,13 +117,11 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 		return err
 	}
 	// Wait for the previous sessions before spending this blob's timeout.
-	announced, err := r.announcement(ctx, control, m, len(plan.Registrations) != 0)
+	protection, err := r.announcement(ctx, control, m, len(plan.Registrations) != 0)
 	if err != nil {
 		return fmt.Errorf("wait for image blob sha256:%x: %w", m.Digest, err)
 	}
-	if announced != m {
-		return fmt.Errorf("image blob announcement changed for transfer %x", m.TransferID)
-	}
+	r.options.protection = protection
 	transferCtx, stop := context.WithTimeout(ctx, r.timeout)
 	defer stop()
 

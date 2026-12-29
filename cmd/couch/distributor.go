@@ -99,7 +99,7 @@ func (o senderOptions) cast(ctx context.Context, m protocol.Manifest, src io.Rea
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	return o.send(ctx, conn, m, src, o.newLimiter(), nil)
+	return o.send(ctx, conn, m, nil, src, o.newLimiter(), nil)
 }
 
 func (o senderOptions) open() (*net.UDPConn, error) {
@@ -119,12 +119,12 @@ func (o senderOptions) newLimiter() *rate.Limiter {
 	return rate.NewLimiter(rate.Limit(o.rateMiB)*(1<<20), burst)
 }
 
-func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.Manifest, src io.Reader,
+func (o senderOptions) send(ctx context.Context, conn *net.UDPConn, m protocol.Manifest, protection *protocol.Protection, src io.Reader,
 	limiter *rate.Limiter, count func(uint64, bool),
 ) error {
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
-	if err := transfer.SendWithAccounting(ctx, m, src, func(datagram []byte) error {
+	if err := transfer.SendProtected(ctx, m, protection, src, func(datagram []byte) error {
 		if err := limiter.WaitN(ctx, len(datagram)); err != nil {
 			return err
 		}

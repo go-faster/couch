@@ -83,8 +83,9 @@ URI such as `spiffe://couch/operator/deployer`.
 
 Use the operator certificate with `couch submit` and `couch status` and pass
 the same three TLS flags. The agent polls for its active assignment and uses
-the same client identity for control and HTTP fallback. Bulk UDP remains
-plaintext.
+the same client identity for control and HTTP fallback. To protect bulk UDP,
+enable [encrypted multicast](multicast-security.md) on the daemon and
+require it on each agent.
 
 ## Share layers across image jobs
 

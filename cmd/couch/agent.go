@@ -34,6 +34,9 @@ type agentOptions struct {
 	fallbackURL         string
 	multicastIdle       time.Duration
 	noMulticast         bool
+	requireEncryption   bool
+	authenticated       bool
+	protection          *protocol.Protection
 	httpClient          *http.Client
 }
 
@@ -58,6 +61,7 @@ func receive(ctx context.Context, args []string) error {
 	flags.StringVar(&options.fallbackURL, "fallback-url", "", "HTTP fallback base URL")
 	flags.DurationVar(&options.multicastIdle, "multicast-idle", 5*time.Second, "time without a new chunk before fallback")
 	flags.BoolVar(&options.noMulticast, "no-multicast", false, "use the fallback URL immediately")
+	flags.BoolVar(&options.requireEncryption, "require-encryption", false, "reject image jobs without encrypted multicast (requires mTLS)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -72,6 +76,10 @@ func receive(ctx context.Context, args []string) error {
 		return err
 	}
 	options.httpClient = client
+	options.authenticated = tlsFiles.Enabled()
+	if options.requireEncryption && (!options.authenticated || !*follow && *jobURL == "") {
+		return errors.New("require-encryption requires mTLS and an image job")
+	}
 	if *follow {
 		addr, err := url.Parse(*controlURL)
 		if err != nil || addr.Scheme != "https" || addr.Host == "" ||
@@ -168,7 +176,7 @@ func (o agentOptions) receiveBlob(ctx context.Context, m protocol.Manifest, cont
 		return errors.New("no-multicast requires -fallback-url for missing content")
 	}
 
-	receiver := transfer.Receiver{MulticastIdle: o.multicastIdle, StagingDir: o.stagingDir}
+	receiver := transfer.Receiver{MulticastIdle: o.multicastIdle, StagingDir: o.stagingDir, Protection: o.protection}
 	if o.fallbackURL != "" {
 		client, err := repairhttp.NewClient(o.fallbackURL, o.httpClient)
 		if err != nil {

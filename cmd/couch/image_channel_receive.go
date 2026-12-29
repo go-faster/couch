@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"time"
@@ -23,13 +24,26 @@ type imageChannel struct {
 // A receiver sharing the channel may be waiting for its next manifest while
 // the sender casts other agents' layers. Drain those packets so they cannot
 // fill the socket before a small layer arrives. Preserve an early first packet.
-func (r imageReceiver) announcement(ctx context.Context, control *coordinator.Client, m protocol.Manifest, shared bool) (protocol.Manifest, error) {
+func (r imageReceiver) announcement(ctx context.Context, control *coordinator.Client, m protocol.Manifest, shared bool) (*protocol.Protection, error) {
+	announce := func() (*protocol.Protection, error) {
+		if m.Encrypted {
+			return control.ProtectedManifest(ctx, m)
+		}
+		announced, err := control.Manifest(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if announced != m {
+			return nil, errors.New("image blob announcement changed")
+		}
+		return nil, nil
+	}
 	if !shared || r.channel == nil || r.channel.source == nil {
-		return control.Manifest(ctx)
+		return announce()
 	}
 	src := r.channel.source
 	if err := src.SetReadDeadline(time.Time{}); err != nil {
-		return protocol.Manifest{}, err
+		return nil, err
 	}
 	done := make(chan []byte, 1)
 	go func() {
@@ -40,13 +54,13 @@ func (r imageReceiver) announcement(ctx context.Context, control *coordinator.Cl
 				done <- nil
 				return
 			}
-			if packet, err := protocol.ParsePacket(data[:n]); err == nil && packet.TransferID == m.TransferID {
+			if m.MatchesPacket(data[:n]) {
 				done <- slices.Clone(data[:n])
 				return
 			}
 		}
 	}()
-	announced, err := control.Manifest(ctx)
+	protection, err := announce()
 	_ = src.SetReadDeadline(time.Now())
 	if first := <-done; first != nil {
 		if previous, ok := src.(*firstDatagram); ok {
@@ -54,7 +68,7 @@ func (r imageReceiver) announcement(ctx context.Context, control *coordinator.Cl
 		}
 		r.channel.source = &firstDatagram{Datagrams: src, first: first}
 	}
-	return announced, err
+	return protection, err
 }
 
 func (o agentOptions) prepareImageChannel(ctx context.Context, address, id string, plan imageplan.Plan, store transfer.ContentStore) (*imageChannel, error) {

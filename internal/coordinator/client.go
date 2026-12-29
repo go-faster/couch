@@ -57,6 +57,25 @@ func (c *Client) Manifest(ctx context.Context) (protocol.Manifest, error) {
 	return protocol.ReadManifest(resp.Body)
 }
 
+// ProtectedManifest verifies the sender's signed grant on the mTLS connection.
+func (c *Client) ProtectedManifest(ctx context.Context, expected protocol.Manifest) (*protocol.Protection, error) {
+	if c.agent.Scheme != "https" {
+		return nil, errors.New("multicast grant requires HTTPS")
+	}
+	resp, err := c.request(ctx, http.MethodGet, c.agent.JoinPath(manifestPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("coordinator grant: HTTP %s", resp.Status)
+	}
+	if resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 || len(resp.TLS.VerifiedChains[0]) == 0 {
+		return nil, errors.New("multicast grant requires a verified server certificate")
+	}
+	return protocol.ReadGrant(resp.Body, expected, resp.TLS.VerifiedChains[0][0])
+}
+
 // Ready reports local preparation and returns whether to use fallback immediately.
 func (c *Client) Ready(ctx context.Context, transferID protocol.TransferID) (fallbackOnly bool, err error) {
 	header, err := c.update(ctx, transferID, readyPath)
