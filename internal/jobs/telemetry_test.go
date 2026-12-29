@@ -23,6 +23,10 @@ import (
 func TestJobTelemetry(t *testing.T) {
 	t.Parallel()
 
+	synctest.Test(t, testJobTelemetry)
+}
+
+func testJobTelemetry(t *testing.T) {
 	reader := metric.NewManualReader()
 	meters := metric.NewMeterProvider(metric.WithReader(reader))
 	spans := tracetest.NewSpanRecorder()
@@ -31,6 +35,8 @@ func TestJobTelemetry(t *testing.T) {
 	require.NoError(t, err)
 	service := New(time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
 		req.RecordOriginBytes(32)
+		// Advance the virtual clock so the failed preparation has a measurable duration.
+		time.Sleep(time.Millisecond)
 		return nil, errors.New("private registry detail")
 	})
 	id, err := service.enqueue(ctx, Request{Image: "private.example/image", Agents: []string{"private-agent"}}, "")
