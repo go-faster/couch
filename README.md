@@ -58,6 +58,8 @@ overlapping jobs. See the [three-image lab](test/e2e/README.md).
 See the [containerd walkthrough](docs/containerd-image.md).
 For Kubernetes, [install the coordinator and agents](docs/kubernetes.md)
 and see the [kubelet and CRI walkthrough](docs/kubelet.md).
+The [operator](docs/operator.md) turns an ImagePrewarm request into one
+coordinator job for the selected workers.
 Use the [fleet policy](docs/fleet.md) to authorize node roles and inspect
 directed multicast paths.
 For metrics, traces, and structured logs, see [Couch telemetry](docs/telemetry.md).

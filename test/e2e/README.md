@@ -22,6 +22,19 @@ requests. A coordinator rollout preserves the completed job in the journal.
 The warm repeat uses no registry, multicast or fallback bytes. A second
 image exercises the mixed path with UDP blocked on one worker.
 
+## Verify the operator
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestOperator$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+The test installs Couch and the ImagePrewarm CRD, then runs the operator
+with its own mTLS credentials and restricted service account. It checks
+that a pending request selects two workers once they match the selector,
+creates one job and starts both pods without registry traffic. An image
+from an unlisted registry must fail. The test also checks that the operator
+cannot modify nodes or requests, read Secrets or list requests elsewhere.
+
 ## Compare delivery paths
 
 ```sh

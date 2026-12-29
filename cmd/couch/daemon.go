@@ -14,6 +14,7 @@ import (
 	"github.com/go-faster/sdk/zctx"
 	"go.uber.org/zap"
 
+	"github.com/go-faster/couch/internal/cli"
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/jobskube"
@@ -40,7 +41,7 @@ func daemon(ctx context.Context, args []string) error {
 	fleetConfig.flags(flags)
 	flags.BoolVar(&source.limitFallback, "limit-fallback", false, "share the payload rate limit across multicast and HTTP fallback")
 	var tlsFiles mtls.Files
-	tlsFlags(flags, &tlsFiles)
+	cli.TLSFlags(flags, &tlsFiles)
 	var registry registryOptions
 	registry.flags(flags)
 	flags.DurationVar(&source.wait.Ready, "ready-timeout", 5*time.Second, "maximum wait for multicast confirmations per image job (0 selects fallback)")

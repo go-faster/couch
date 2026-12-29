@@ -21,20 +21,8 @@ import (
 const couchNamespace = "couch-system"
 
 func TestKindInstall(t *testing.T) {
-	lab := newLab(t, 2)
-	// Use a registry address reachable by host-network pods and kubelet.
-	ip := mustCommand(t, "docker", "inspect", lab.registry, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
-	require.NotNil(t, net.ParseIP(ip))
-	lab.origin = net.JoinHostPort(ip, "5000")
-	for i := range lab.receivers {
-		lab.receivers[i].id = lab.receivers[i].node
-	}
-	s := newScenario(t, lab, "install")
-	for _, worker := range lab.receivers {
-		s.configureRegistry(worker)
-	}
-	s.installCouch()
-
+	s := newKindScenario(t)
+	lab := s.lab
 	image := lab.pushFixture(t, lab.endpoint+"/sample:latest", "e2e-ok", lab.receivers)
 	before := len(lab.registryLog(t))
 	job := s.submitFixture(image)
@@ -74,6 +62,24 @@ func TestKindInstall(t *testing.T) {
 	require.Zero(t, countDelivery(warm))
 
 	s.verifyMixedInstall()
+}
+
+func newKindScenario(t *testing.T) *scenario {
+	t.Helper()
+	lab := newLab(t, 2)
+	// Use a registry address reachable by host-network pods and kubelet.
+	ip := mustCommand(t, "docker", "inspect", lab.registry, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
+	require.NotNil(t, net.ParseIP(ip))
+	lab.origin = net.JoinHostPort(ip, "5000")
+	for i := range lab.receivers {
+		lab.receivers[i].id = lab.receivers[i].node
+	}
+	s := newScenario(t, lab, "install")
+	for _, worker := range lab.receivers {
+		s.configureRegistry(worker)
+	}
+	s.installCouch()
+	return s
 }
 
 func (s *scenario) verifyMixedInstall() {
@@ -187,6 +193,7 @@ func (s *scenario) installOverlay() string {
 	platform := filepath.Join(build, lab.platform)
 	require.NoError(s.t, os.MkdirAll(platform, 0o700))
 	require.NoError(s.t, os.Link(filepath.Join(lab.dir, "couch"), filepath.Join(platform, "couch")))
+	lab.buildBinary(s.t, "couch-operator", platform)
 	image := "ghcr.io/go-faster/couch:" + lab.name
 	cmd := exec.CommandContext(ctx, "docker", "build", "--file", "../../release.Dockerfile",
 		"--build-arg", "TARGETPLATFORM="+lab.platform, "--tag", image, build)

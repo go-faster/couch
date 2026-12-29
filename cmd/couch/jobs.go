@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/go-faster/couch/internal/cli"
 	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/mtls"
 )
@@ -22,7 +23,7 @@ func submit(ctx context.Context, args []string) error {
 	agents := flags.String("agents", "", "comma-separated target agent IDs")
 	key := flags.String("idempotency-key", "", "reuse this key to retry the same submission")
 	var tlsFiles mtls.Files
-	tlsFlags(flags, &tlsFiles)
+	cli.TLSFlags(flags, &tlsFiles)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -67,7 +68,7 @@ func jobCommand(ctx context.Context, args []string, remove bool) error {
 	flags := flag.NewFlagSet("couch "+command, flag.ContinueOnError)
 	job := flags.String("job", "", "job URL printed by couch submit")
 	var tlsFiles mtls.Files
-	tlsFlags(flags, &tlsFiles)
+	cli.TLSFlags(flags, &tlsFiles)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}

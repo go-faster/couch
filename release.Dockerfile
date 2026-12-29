@@ -2,5 +2,6 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 
 ARG TARGETPLATFORM
 COPY ${TARGETPLATFORM}/couch /usr/local/bin/couch
+COPY ${TARGETPLATFORM}/couch-operator /usr/local/bin/couch-operator
 
 ENTRYPOINT ["/usr/local/bin/couch"]

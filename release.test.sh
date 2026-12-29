@@ -18,8 +18,12 @@ for arch in amd64 arm64; do
 done
 
 prefix="couch_${version}_linux_${native}"
-tar -xzf "$prefix.tar.gz" -C "$scratch" couch
-ar p "$prefix.deb" data.tar.gz | tar -xzf - -C "$scratch" ./usr/bin/couch
-cmp "$scratch/couch" "$scratch/usr/bin/couch"
-test "$("$scratch/usr/bin/couch" version)" = "v$version"
-test "$(docker run --rm "ghcr.io/go-faster/couch:v${version}-${native}" version)" = "v$version"
+image="ghcr.io/go-faster/couch:v${version}-${native}"
+tar -xzf "$prefix.tar.gz" -C "$scratch" couch couch-operator
+ar p "$prefix.deb" data.tar.gz | tar -xzf - -C "$scratch" ./usr/bin/couch ./usr/bin/couch-operator
+for binary in couch couch-operator; do
+  cmp "$scratch/$binary" "$scratch/usr/bin/$binary"
+  test "$("$scratch/usr/bin/$binary" version)" = "v$version"
+done
+test "$(docker run --rm "$image" version)" = "v$version"
+test "$(docker run --rm --entrypoint /usr/local/bin/couch-operator "$image" version)" = "v$version"

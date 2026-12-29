@@ -9,8 +9,10 @@ The multi-platform image is `ghcr.io/go-faster/couch:v0.1.0`. Stable releases
 also update `latest`. A prerelease such as `v0.1.0-rc.1` gets its own version
 tag. Package filenames use the version without the leading `v`.
 
-The image runs as a non-root user. Provide access to the containerd socket
-when running the daemon or an image agent.
+The archives, packages and image include both `couch` and `couch-operator`.
+The image defaults to `/usr/local/bin/couch`. Set the container command to
+`/usr/local/bin/couch-operator` to run the operator. Both run as a non-root
+user. Provide access to the containerd socket for the daemon and image agents.
 
 ## Test a snapshot
 
@@ -26,5 +28,5 @@ bash release.test.sh
 Snapshots use `<version>-snapshot.<short commit>` and load separate local
 images with `-amd64` and `-arm64` suffixes. The smoke test checks the
 downloads, compares the native archive and Debian binaries, and runs
-`couch version` from the package and image. The workflow also runs this
+both version commands from the package and image. The workflow also runs this
 check on release-related pull requests and manual dispatches.

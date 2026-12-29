@@ -1,0 +1,10 @@
+apiVersion: couch.go-faster.org/v1alpha1
+kind: ImagePrewarm
+metadata:
+  name: example
+  namespace: couch-system
+spec:
+  image: registry.example/app:release
+  platform: linux/amd64
+  nodeSelector:
+    couch.go-faster.org/agent: "true"

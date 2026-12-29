@@ -199,20 +199,24 @@ func (l *lab) publishImage(t *testing.T, endpoint string) (reference, platform s
 func (l *lab) install(t *testing.T) {
 	t.Helper()
 	l.issueCertificates(t)
-	binary := filepath.Join(l.dir, "couch")
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/couch")
-	cmd.Dir = "../.."
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTMPDIR="+l.dir)
-	_, err := result(cmd)
-	require.NoError(t, err)
+	l.buildBinary(t, "couch", l.dir)
 	require.NoError(t, os.WriteFile(filepath.Join(l.dir, "containerd.toml"), []byte(containerdConfig), 0o600))
 
 	l.installNode(t, l.sender, "daemon", "operator")
 	for _, r := range l.receivers {
 		l.installNode(t, r.node, r.id)
 	}
+}
+
+func (l *lab) buildBinary(t *testing.T, name, dir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(dir, name), "./cmd/"+name)
+	cmd.Dir = "../.."
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTMPDIR="+l.dir)
+	_, err := result(cmd)
+	require.NoError(t, err)
 }
 
 func (l *lab) installNode(t *testing.T, node string, identities ...string) {

@@ -10,8 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/go-faster/sdk/cliversion"
-
+	"github.com/go-faster/couch/internal/cli"
 	"github.com/go-faster/couch/internal/protocol"
 )
 
@@ -20,7 +19,9 @@ var version string
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "daemon" || os.Args[1] == "agent") {
-		runService(os.Args[1:])
+		cli.RunService("couch-"+os.Args[1], func(ctx context.Context) error {
+			return run(ctx, os.Args[1:])
+		})
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -57,13 +58,7 @@ func run(ctx context.Context, args []string) error {
 	case "cancel":
 		return cancelJob(ctx, args[1:])
 	case "version", "--version":
-		v := version
-		if v == "" {
-			info, _ := cliversion.GetInfo("github.com/go-faster/couch")
-			v = info.Version
-		}
-		_, err := fmt.Fprintln(os.Stdout, v)
-		return err
+		return cli.WriteVersion(version)
 	case "help", "-h", "--help":
 		usage()
 		return nil
