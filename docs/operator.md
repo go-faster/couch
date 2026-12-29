@@ -22,17 +22,19 @@ the operator's certificate, key and CA. Use the same namespace for requests.
 ```sh
 kubectl -n couch-system create secret generic couch-operator-tls \
   --from-file=tls.crt=operator.pem --from-file=tls.key=operator.key --from-file=ca.crt=ca.pem
-helm upgrade --install couch-operator deploy/helm/couch-operator \
+helm upgrade --install couch-operator oci://ghcr.io/go-faster/charts/couch-operator \
+  --version 0.1.0 \
   --namespace couch-system --wait --timeout 2m \
   --set-string coordinator.url="$COORDINATOR" \
-  --set-string image.tag="$COUCH_VERSION" \
   --set-string tls.secretName=couch-operator-tls
 ```
 
-The packaged chart defaults to the release image. For a source checkout,
-set `COUCH_VERSION` to a version of the Couch image containing
-`/usr/local/bin/couch-operator`. To pin an immutable image, use `image.digest=sha256:…` in
-place of `image.tag`. For a private registry, set `image.repository` and
+The packaged chart defaults to the matching Couch image tag. To install
+from the [GitHub release archive](https://github.com/go-faster/couch/releases/download/v0.1.0/couch-operator-0.1.0.tgz),
+use its URL in place of the OCI reference and omit `--version`. For a source
+checkout, use `deploy/helm/couch-operator` and set `image.tag` to a version
+containing `/usr/local/bin/couch-operator`. To pin the image by digest, set
+`image.digest=sha256:…`. For a private registry, set `image.repository` and
 `imagePullSecrets` in a values file. The chart creates its own service account
 and RBAC by default. To use an existing account, set
 `serviceAccount.create=false` and `serviceAccount.name`. Set
@@ -41,7 +43,7 @@ and RBAC by default. To use an existing account, set
 For the [Grafana dashboard](telemetry.md#grafana-dashboard), add
 `--set grafanaDashboard.enabled=true` to the Helm command.
 
-Upgrade with the same command and a new image version. Helm installs the
+Upgrade with the same command and a new chart version. Helm installs the
 CRD on first install. Apply any later CRD changes separately before upgrading.
 After replacing the TLS Secret, restart the Deployment to reload the files.
 
