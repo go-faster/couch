@@ -29,8 +29,8 @@ helm upgrade --install couch-operator deploy/helm/couch-operator \
   --set-string tls.secretName=couch-operator-tls
 ```
 
-Set `COUCH_VERSION` to an available version of the Couch image that includes
-the operator. To pin an immutable image, use `image.digest=sha256:…` in
+Set `COUCH_VERSION` to a version of the Couch image containing
+`/usr/local/bin/couch-operator`. To pin an immutable image, use `image.digest=sha256:…` in
 place of `image.tag`. For a private registry, set `image.repository` and
 `imagePullSecrets` in a values file. The chart creates its own service account
 and RBAC by default. To use an existing account, set

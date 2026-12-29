@@ -39,8 +39,8 @@ spec:
         - name: operator
           image: {{ include "couch-operator.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/couch-operator"]
           args:
-            - operator
             - -namespace={{ .Release.Namespace }}
             - {{ printf "-coordinator=%s" $url | quote }}
             - -tls-cert=/etc/couch/tls/tls.crt

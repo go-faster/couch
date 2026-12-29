@@ -1,4 +1,4 @@
-# Use the Couch image that includes the operator command.
+# Use a Couch image containing /usr/local/bin/couch-operator.
 image:
   repository: ghcr.io/go-faster/couch
   tag: ""
