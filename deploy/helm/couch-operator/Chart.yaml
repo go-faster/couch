@@ -1,0 +1,8 @@
+apiVersion: v2
+name: couch-operator
+description: Reconcile Kubernetes image prewarm requests through a Couch coordinator
+type: application
+version: 0.1.0
+home: https://github.com/go-faster/couch
+sources:
+  - https://github.com/go-faster/couch
