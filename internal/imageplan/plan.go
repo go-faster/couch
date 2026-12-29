@@ -171,10 +171,13 @@ func Read(r io.Reader) (Plan, error) {
 		return Plan{}, fmt.Errorf("unsupported image plan version %d", wire.Version)
 	}
 	p := Plan{
-		Name:          wire.Name,
-		MediaType:     wire.MediaType,
-		Registrations: wire.Registrations,
-		Transfers:     make([]protocol.Manifest, 0, len(wire.Transfers)),
+		Name:      wire.Name,
+		MediaType: wire.MediaType,
+		Transfers: make([]protocol.Manifest, 0, len(wire.Transfers)),
+	}
+	// The encoder omits empty registrations. Use the same representation for [] and an absent field.
+	if len(wire.Registrations) > 0 {
+		p.Registrations = wire.Registrations
 	}
 	if wire.ProbeID != "" {
 		if len(wire.ProbeID) != hex.EncodedLen(len(p.ProbeID)) {
