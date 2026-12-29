@@ -51,6 +51,9 @@ func TestKindInstall(t *testing.T) {
 	}
 	require.Positive(t, countDelivery(status).MulticastBytes)
 	require.Zero(t, countDelivery(status).FallbackBytes)
+	for _, transfer := range status.Transfers {
+		require.True(t, transfer.Encrypted)
+	}
 	for _, worker := range lab.receivers {
 		s.requireLocalPod(worker, "cold-"+worker.node, status.ResolvedImage, "IfNotPresent", image)
 	}
@@ -95,6 +98,9 @@ func (s *scenario) verifyMixedInstall() {
 	require.False(s.t, status.ChannelProbe.Agents[1].ProbeReceived)
 	require.Positive(s.t, countDelivery(status).MulticastBytes)
 	require.Positive(s.t, countDelivery(status).FallbackBytes)
+	for _, transfer := range status.Transfers {
+		require.True(s.t, transfer.Encrypted)
+	}
 	for _, worker := range lab.receivers {
 		s.requireLocalPod(worker, "mixed-"+worker.node, status.ResolvedImage, "IfNotPresent", image)
 	}

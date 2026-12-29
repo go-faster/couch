@@ -51,6 +51,7 @@ spec:
             - -tls-key=/etc/couch/tls/tls.key
             - -tls-ca=/etc/couch/tls/ca.crt
             - -fec
+            - -encrypt-multicast
             - -limit-fallback
           envFrom:
             - configMapRef:

@@ -23,6 +23,11 @@ Allow TCP 8443 for authenticated control and repair. For multicast, allow
 UDP to `239.255.42.99:5000` on that network. Couch probes before casting and
 uses HTTPS for receivers that miss the probe.
 
+The coordinator encrypts multicast and signs each transfer announcement.
+The agents require protected image jobs. Only the assigned agents receive
+the transfer key over mTLS. Use a server certificate with a signing key
+and keep the same certificate throughout an active job.
+
 Issue a server certificate with a DNS or IP SAN matching the coordinator
 address. Issue separate client certificates from the same Couch CA.
 

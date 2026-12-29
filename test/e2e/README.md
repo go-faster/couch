@@ -15,7 +15,8 @@ registry. The lab uses the kind control-plane API address directly for the
 journal. See the [installation guide](../../docs/kubernetes.md).
 
 The coordinator and both agents use the nodes' containerd sockets. The test
-submits an image and checks that both workers confirm the multicast probe.
+submits an image and checks that both workers confirm the multicast probe
+and that all transfers use encrypted multicast.
 Pods on each worker start from the resolved manifest without registry
 requests. A coordinator rollout preserves the completed job in the journal.
 The warm repeat uses no registry, multicast or fallback bytes. A second
