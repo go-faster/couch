@@ -19,7 +19,7 @@ import (
 var version string
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "daemon" || os.Args[1] == "agent") {
+	if len(os.Args) > 1 && (os.Args[1] == "daemon" || os.Args[1] == "agent" || os.Args[1] == "operator") {
 		runService(os.Args[1:])
 		return
 	}
@@ -50,6 +50,8 @@ func run(ctx context.Context, args []string) error {
 		return receive(ctx, args[1:])
 	case "daemon":
 		return daemon(ctx, args[1:])
+	case "operator":
+		return runOperator(ctx, args[1:])
 	case "submit":
 		return submit(ctx, args[1:])
 	case "status":
@@ -74,7 +76,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|cancel|agent|prepare|distributor|coordinator|serve|version> [flags]")
+	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|operator|submit|status|cancel|agent|prepare|distributor|coordinator|serve|version> [flags]")
 }
 
 func interfaceByName(name string) (*net.Interface, error) {
