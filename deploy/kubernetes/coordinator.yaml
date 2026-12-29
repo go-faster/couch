@@ -61,7 +61,6 @@ spec:
           readinessProbe:
             tcpSocket:
               port: control
-            periodSeconds: 2
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
