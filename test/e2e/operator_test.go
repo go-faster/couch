@@ -140,10 +140,15 @@ func (s *scenario) verifyPrewarm() {
 	s.t.Helper()
 	lab := s.lab
 	image := lab.pushFixture(s.t, lab.endpoint+"/sample:latest", "e2e-ok", lab.receivers)
-	s.requestPrewarm("example", image.image)
-	pending := s.waitForPrewarm("example", "Pending")
+	s.requestPrewarm("pending", image.image)
+	pending := s.waitForPrewarm("pending", "Pending")
 	require.Empty(s.t, pending.JobID)
+	s.kubectl("delete", "imageprewarm", "pending")
+	// Each label update is a separate API operation. Finish both before
+	// submitting a request whose first matching snapshot must include both.
 	s.kubectl("label", "node", lab.receivers[0].node, lab.receivers[1].node, "pool=test")
+	s.kubectl("wait", "--for=condition=Ready", "node/"+lab.receivers[0].node, "node/"+lab.receivers[1].node, "--timeout=30s")
+	s.requestPrewarm("example", image.image)
 	status := s.waitForPrewarm("example", "Complete")
 	require.True(s.t, meta.IsStatusConditionTrue(status.Conditions, "Ready"))
 	require.Equal(s.t, []string{lab.receivers[0].node, lab.receivers[1].node}, status.Nodes)
