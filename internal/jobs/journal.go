@@ -54,7 +54,7 @@ type Blob struct {
 const maxRuns = 2
 
 // NewDurable restores the job queue and reservations before accepting work.
-func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context.Context, Request) (*Delivery, error), journal Journal) (*Service, error) {
+func NewDurable(ctx context.Context, timeout time.Duration, prepare func(context.Context, Preparation) (*Delivery, error), journal Journal) (*Service, error) {
 	s := New(timeout, prepare)
 	s.journal = journal
 	state, err := journal.Load(ctx)

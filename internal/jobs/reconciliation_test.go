@@ -21,7 +21,7 @@ func TestSubmissionReplay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		journal := &testJournal{}
 		var runs int
-		prepare := func(context.Context, Request) (*Delivery, error) {
+		prepare := func(context.Context, Preparation) (*Delivery, error) {
 			return plannedDelivery("one", func() error {
 				runs++
 				return nil
@@ -110,7 +110,7 @@ func TestJournalAmbiguousWrites(t *testing.T) {
 					j := &faultJournal{failAt: phase}
 					j.outage.Store(outage)
 					runs := 0
-					s, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
+					s, err := NewDurable(t.Context(), time.Minute, func(context.Context, Preparation) (*Delivery, error) {
 						return plannedDelivery("one", func() error {
 							runs++
 							return nil
@@ -159,7 +159,7 @@ func TestAttemptFencing(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		s := New(time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+		s := New(time.Minute, func(ctx context.Context, _ Preparation) (*Delivery, error) {
 			d := plannedDelivery("one", func() error {
 				<-ctx.Done()
 				return ctx.Err()
@@ -231,7 +231,7 @@ func TestRecoverCommittedAdmission(t *testing.T) {
 				j := &faultJournal{failAt: Queued}
 				j.outage.Store(true)
 				var runs []string
-				s, err := NewDurable(t.Context(), time.Minute, func(_ context.Context, req Request) (*Delivery, error) {
+				s, err := NewDurable(t.Context(), time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
 					return plannedDelivery("one", func() error {
 						runs = append(runs, req.Image)
 						return nil
@@ -296,7 +296,7 @@ func TestAdmissionDoesNotBlockDelivery(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		j := &blockedAdmission{saving: make(chan struct{}), unblock: make(chan struct{})}
-		s, err := NewDurable(t.Context(), time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+		s, err := NewDurable(t.Context(), time.Minute, func(ctx context.Context, _ Preparation) (*Delivery, error) {
 			d := plannedDelivery("one", func() error {
 				<-ctx.Done()
 				return ctx.Err()
@@ -348,7 +348,7 @@ func TestPreparationRestartBudget(t *testing.T) {
 		var prepared []string
 		for i := range maxRuns + 1 {
 			ctx, cancel := context.WithCancel(t.Context())
-			s, err := NewDurable(ctx, time.Minute, func(_ context.Context, req Request) (*Delivery, error) {
+			s, err := NewDurable(ctx, time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
 				prepared = append(prepared, req.Image)
 				if req.Image == "next" {
 					return plannedDelivery("new", func() error { return nil }), nil

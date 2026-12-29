@@ -20,9 +20,9 @@ func TestRecoverRegistryPreparation(t *testing.T) {
 		record.Status.Request.Registry = true
 		journal := &testJournal{state: Checkpoint{Jobs: []Record{record}}}
 		ctx, cancel := context.WithCancel(t.Context())
-		s, err := NewDurable(ctx, time.Minute, func(ctx context.Context, req Request) (*Delivery, error) {
-			require.Equal(t, record.Status.Request, req)
-			require.NoError(t, PinRegistryImage(ctx, pinned))
+		s, err := NewDurable(ctx, time.Minute, func(ctx context.Context, req Preparation) (*Delivery, error) {
+			require.Equal(t, record.Status.Request, req.Request)
+			require.NoError(t, req.OnResolve(pinned))
 			cancel()
 			return nil, ctx.Err()
 		}, journal)
@@ -36,10 +36,10 @@ func TestRecoverRegistryPreparation(t *testing.T) {
 
 		ctx, cancel = context.WithCancel(t.Context())
 		defer cancel()
-		s, err = NewDurable(ctx, time.Minute, func(ctx context.Context, req Request) (*Delivery, error) {
+		s, err = NewDurable(ctx, time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
 			require.Equal(t, pinned, req.Image)
-			require.NoError(t, PinRegistryImage(ctx, pinned))
-			require.ErrorContains(t, PinRegistryImage(ctx, "changed"), "changed")
+			require.NoError(t, req.OnResolve(pinned))
+			require.ErrorContains(t, req.OnResolve("changed"), "changed")
 			d := plannedDelivery("retry", func() error { return nil })
 			d.ResolvedImage = pinned
 			return d, nil
@@ -65,9 +65,9 @@ func TestRegistryPinWriteFailure(t *testing.T) {
 	record := queuedRecord()
 	record.Status.Request.Registry = true
 	journal := &testJournal{state: Checkpoint{Jobs: []Record{record}}}
-	s, err := NewDurable(t.Context(), time.Minute, func(ctx context.Context, _ Request) (*Delivery, error) {
+	s, err := NewDurable(t.Context(), time.Minute, func(_ context.Context, req Preparation) (*Delivery, error) {
 		journal.saveErr = errors.New("journal unavailable")
-		return nil, PinRegistryImage(ctx, "pinned")
+		return nil, req.OnResolve("pinned")
 	}, journal)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.Run(t.Context()), journal.saveErr)

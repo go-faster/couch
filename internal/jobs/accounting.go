@@ -32,13 +32,8 @@ type attemptAccounting struct {
 	preparation atomic.Int64
 }
 
-type accountingKey struct{}
-
-// RecordOriginBytes counts registry body bytes read during job preparation.
-func RecordOriginBytes(ctx context.Context, size uint64) {
-	if account, ok := ctx.Value(accountingKey{}).(*attemptAccounting); ok {
-		account.origin.Add(size)
-	}
+func (a *attemptAccounting) recordOriginBytes(size uint64) {
+	a.origin.Add(size)
 }
 
 func (a *attemptAccounting) report(phase Phase, transfers []coordinator.StatusReport, probe *coordinator.StatusReport) AttemptReport {

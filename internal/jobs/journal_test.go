@@ -20,7 +20,7 @@ func TestJournalFailurePreventsDispatch(t *testing.T) {
 
 	journal := &testJournal{state: Checkpoint{Jobs: []Record{queuedRecord()}}}
 	var dispatched, closed bool
-	service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
+	service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Preparation) (*Delivery, error) {
 		journal.saveErr = errors.New("Kubernetes API unavailable")
 		delivery := plannedDelivery("new", func() error {
 			dispatched = true
@@ -55,7 +55,7 @@ func TestJournalWaitsForReservationExpiry(t *testing.T) {
 		record.Status.Attempts = []AttemptReport{{ID: "previous", Phase: Running, OriginBytes: 27}}
 		journal := &testJournal{state: Checkpoint{Jobs: []Record{record}}}
 		started := make(chan time.Time, 1)
-		service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
+		service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Preparation) (*Delivery, error) {
 			return plannedDelivery("new", func() error {
 				started <- time.Now()
 				return nil
@@ -97,7 +97,7 @@ func TestJournalRejectsChangedContentOnRecovery(t *testing.T) {
 		}
 		journal := &testJournal{state: Checkpoint{Jobs: []Record{record}}}
 		cast := make(chan struct{}, 1)
-		service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Request) (*Delivery, error) {
+		service, err := NewDurable(t.Context(), time.Minute, func(context.Context, Preparation) (*Delivery, error) {
 			return plannedDelivery("new", func() error {
 				cast <- struct{}{}
 				return nil
