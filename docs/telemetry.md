@@ -29,6 +29,46 @@ The endpoint enables all three exporters. Set an individual
 to `none` to disable that signal. For local Prometheus scraping, set
 `OTEL_METRICS_EXPORTER=prometheus` and `METRICS_ADDR=127.0.0.1:9464`.
 
+## Grafana dashboard
+
+The [operator chart](operator.md#install-with-helm) can install the
+[Couch dashboard](../deploy/helm/couch-operator/dashboards/couch.json)
+as a ConfigMap for a Grafana dashboard sidecar. Enable it with
+`--set grafanaDashboard.enabled=true` on the Helm install or upgrade.
+The ConfigMap uses the release namespace and `grafana_dashboard: "1"`.
+Set `grafanaDashboard.namespace`, `grafanaDashboard.labels` or
+`grafanaDashboard.annotations` to match your sidecar configuration.
+
+Enable the Prometheus exporter on the **coordinator and agents**. With the
+[Kustomize installation](kubernetes.md), set the following values in
+`couch-config` and restart both workloads. The examples below expose metrics
+on the node network. Choose a free port reachable by your scraper.
+
+```sh
+kubectl -n couch-system patch configmap couch-config --type merge \
+  -p '{"data":{"OTEL_METRICS_EXPORTER":"prometheus","METRICS_ADDR":":9464"}}'
+kubectl -n couch-system rollout restart deployment/couch-coordinator daemonset/couch-agent
+```
+
+Scrape `/metrics` on the coordinator and each agent. For example, use the
+node addresses with a Prometheus scrape job named `couch`.
+
+```yaml
+scrape_configs:
+  - job_name: couch
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["192.0.2.10:9464", "192.0.2.11:9464", "192.0.2.12:9464"]
+```
+
+Open **Couch · Image delivery** and choose the Prometheus datasource and
+scrape jobs. The dashboard shows queue depth, outcomes, registry traffic,
+multicast, HTTP fallback, and p95 delivery times. Shared demand and staging
+panels need the [shared scheduler](containerd-image.md#share-layers-across-image-jobs).
+Counters and latency panels need at least two scrapes to calculate changes.
+The dashboard uses Prometheus names such as `couch_jobs_total` and
+`couch_phase_duration_seconds_bucket`.
+
 ## Delivery signals
 
 | Metric | Meaning |

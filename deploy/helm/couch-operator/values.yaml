@@ -1,6 +1,7 @@
 # Use a Couch image containing /usr/local/bin/couch-operator.
 image:
   repository: ghcr.io/go-faster/couch
+  # A packaged release defaults to the chart's appVersion.
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
@@ -21,3 +22,11 @@ rbac:
 
 resources: {}
 extraEnv: []
+
+grafanaDashboard:
+  enabled: false
+  # Leave empty to use the Helm release namespace.
+  namespace: ""
+  labels:
+    grafana_dashboard: "1"
+  annotations: {}
