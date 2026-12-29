@@ -84,6 +84,9 @@ func (s *scenario) startAgent(r receiver, socket, namespace string) {
 	args := []string{couchBinary, "agent", "-follow", "-coordinator", s.lab.address, "-id", r.id,
 		"-interface", "eth0", "-containerd-socket", socket, "-containerd-namespace", namespace,
 		"-staging-dir", s.dir, "-multicast-idle", "2s"}
+	if s.window != "" {
+		args = append(args, "-require-encryption")
+	}
 	s.startCouch(r.node, "agent", append(args, tlsFlags(r.id)...)...)
 }
 
@@ -96,7 +99,7 @@ func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback b
 		args = append(args, "-limit-fallback")
 	}
 	if s.window != "" {
-		args = append(args, "-coalesce-window", s.window)
+		args = append(args, "-coalesce-window", s.window, "-encrypt-multicast")
 	} else {
 		args = append(args, "-kube-journal", journalName, "-kube-namespace", "default", "-kubeconfig", "/etc/kubernetes/admin.conf")
 	}

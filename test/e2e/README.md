@@ -38,6 +38,8 @@ tracks cross-host measurements.
 
 ## Shared layers across three images
 
+This suite requires encrypted multicast on the daemon and agents.
+
 ```sh
 COUCH_E2E=1 go test -tags=integration -run '^TestSharedImageDelivery$' -v -count=1 -timeout=10m ./test/e2e
 ```
