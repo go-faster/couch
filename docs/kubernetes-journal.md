@@ -36,9 +36,10 @@ for idempotent submission.
 
 An interrupted assignment reserves the distributor until its deadline.
 The daemon then checks the blob sequence and retries with fresh transfer IDs.
-Persistent mTLS agents keep polling and accept the new attempt. Requests
-using an old offer get HTTP 410. Agents can reuse content already committed
-to containerd.
+Persistent mTLS agents keep polling and accept the new attempt. If the
+image-plan request fails before the agent starts delivery, the next poll can
+return the same offer. Requests using an old offer get HTTP 410. Agents can
+reuse content already committed to containerd.
 
 The journal retains job outcomes, resolved images, and compact attempt
 accounting. The daemon saves the counters at assignment time, periodically

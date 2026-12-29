@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
+	"github.com/go-faster/couch/internal/imageplan"
 	"github.com/go-faster/couch/internal/jobs"
 )
 
@@ -41,13 +42,16 @@ func (o agentOptions) followJobs(ctx context.Context, address, id string, timeou
 			if err != nil {
 				return err
 			}
-			after = offer.Attempt
 			jobCtx := trace.ContextWithRemoteSpanContext(ctx, offer.Parent)
 			jobCtx = zctx.With(jobCtx, zap.String("job_id", offer.ID), zap.String("attempt_id", offer.Attempt))
 			jobCtx, cancel := context.WithDeadline(jobCtx, offer.ExpiresAt)
-			// A failed job is reported by receiveJob. Keep polling for the next offer.
-			_ = o.receiveJob(jobCtx, jobURL, id, timeout)
+			err = o.receiveJob(jobCtx, jobURL, id, timeout)
 			cancel()
+			// A failed plan GET has no side effects. Let the next poll
+			// rediscover the offer, unless a newer attempt superseded it.
+			if !errors.Is(err, imageplan.ErrUnavailable) {
+				after = offer.Attempt
+			}
 		}
 		timer.Reset(500 * time.Millisecond)
 	}
