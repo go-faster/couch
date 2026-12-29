@@ -6,25 +6,66 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Common Go workflows from go faster
 # See https://github.com/go-faster/x
 jobs:
   test:
-    uses: go-faster/x/.github/workflows/test.yml@main
+    uses: go-faster/x/.github/workflows/test.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc
+    with:
+      go-version-file: go.mod
   multicast:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test -tags=integration -race ./internal/multicast
+      - run: go test -tags=integration -race -count=1 ./internal/multicast
   cover:
-    uses: go-faster/x/.github/workflows/cover.yml@main
+    if: ${{ !github.event.repository.private }}
+    uses: go-faster/x/.github/workflows/cover.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc
+    with:
+      go-version-file: go.mod
+  private-coverage:
+    if: ${{ github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: profile.out
+          if-no-files-found: error
+          retention-days: 1
   lint:
-    uses: go-faster/x/.github/workflows/lint.yml@main
+    uses: go-faster/x/.github/workflows/lint.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc
+    with:
+      go-version-file: go.mod
+      golangci-lint-args: --build-tags integration
   commit:
-    uses: go-faster/x/.github/workflows/commit.yml@main
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
   codeql:
-    uses: go-faster/x/.github/workflows/codeql.yml@main
+    # Private repositories need GitHub Code Security for code scanning.
+    if: ${{ !github.event.repository.private || vars.COUCH_CODEQL == 'true' }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: go-faster/x/.github/workflows/codeql.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc

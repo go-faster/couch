@@ -39,7 +39,7 @@ func NewClient(baseURL, agent string, client *http.Client) (*Client, error) {
 		client = http.DefaultClient
 	}
 	return &Client{
-		agent: base.JoinPath(agentsPath, agent),
+		agent: base.JoinPath(agentsPath, url.PathEscape(agent)),
 		http:  client,
 	}, nil
 }
@@ -113,7 +113,7 @@ func (c *Client) update(ctx context.Context, transferID protocol.TransferID, eve
 
 func (c *Client) updateBody(ctx context.Context, body io.Reader, transferID protocol.TransferID, event string, details ...string) (http.Header, error) {
 	path := append([]string{transfersPath, fmt.Sprintf("%x", transferID), event}, details...)
-	endpoint := c.agent.JoinPath(path...)
+	endpoint := c.agent.JoinPath(path...) // #nosec G125 -- Only fixed event names, hex identifiers and decimal sequences.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint.String(), body)
 	if err != nil {
 		return nil, err

@@ -10,12 +10,15 @@ test_fast:
 	go test ./...
 .PHONY: test_fast
 
+FUZZTIME ?= 1m
 fuzz:
-	go test ./internal/protocol -run '^$$' -fuzz '^FuzzPacket$$' -fuzztime 1m
-	go test ./internal/protocol -run '^$$' -fuzz '^FuzzManifest$$' -fuzztime 1m
-	go test ./internal/protocol -run '^$$' -fuzz '^FuzzParseProbe$$' -fuzztime 1m
-	go test ./internal/imageplan -run '^$$' -fuzz '^FuzzRead$$' -fuzztime 1m
-	go test ./internal/jobs -run '^$$' -fuzz '^FuzzReadRequest$$' -fuzztime 1m
+	go test ./internal/protocol -run '^$$' -fuzz '^FuzzPacket$$' -fuzztime $(FUZZTIME)
+	go test ./internal/protocol -run '^$$' -fuzz '^FuzzManifest$$' -fuzztime $(FUZZTIME)
+	go test ./internal/protocol -run '^$$' -fuzz '^FuzzParseProbe$$' -fuzztime $(FUZZTIME)
+	go test ./internal/protocol -run '^$$' -fuzz '^FuzzProtectedPacket$$' -fuzztime $(FUZZTIME)
+	go test ./internal/imageplan -run '^$$' -fuzz '^FuzzRead$$' -fuzztime $(FUZZTIME)
+	go test ./internal/jobs -run '^$$' -fuzz '^FuzzReadRequest$$' -fuzztime $(FUZZTIME)
+	go test ./internal/fleet -run '^$$' -fuzz '^FuzzCapability$$' -fuzztime $(FUZZTIME)
 .PHONY: fuzz
 
 golden:

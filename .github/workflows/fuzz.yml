@@ -3,6 +3,7 @@ name: fuzz
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -15,15 +16,13 @@ permissions:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./internal/protocol -run '^$' -fuzz '^FuzzPacket$' -fuzztime 2m
-      - run: go test ./internal/protocol -run '^$' -fuzz '^FuzzManifest$' -fuzztime 2m
-      - run: go test ./internal/protocol -run '^$' -fuzz '^FuzzParseProbe$' -fuzztime 2m
-      - run: go test ./internal/imageplan -run '^$' -fuzz '^FuzzRead$' -fuzztime 2m
-      - run: go test ./internal/jobs -run '^$' -fuzz '^FuzzReadRequest$' -fuzztime 2m
+      - run: make fuzz
+        env:
+          FUZZTIME: ${{ github.event_name == 'pull_request' && '10s' || '2m' }}
