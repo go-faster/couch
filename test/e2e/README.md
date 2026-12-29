@@ -21,7 +21,8 @@ The test starts the same image digest on both receivers in each scenario.
 | Multicast | Both receivers confirm the probe and receive the image |
 | Warm repeat | Both receivers complete from cache without probes or registry downloads |
 | Mixed | One job probe confirms the multicast receiver and the blocked receiver uses HTTP for every missing blob |
-| Restart | A killed daemon recovers the pinned job through Kubernetes with one new attempt and fresh transfer IDs |
+| Restart | A killed daemon rejects the stale offer and recovers the pinned job through Kubernetes with one new attempt and fresh transfer IDs |
+| Restart during preparation | The first layer request stalls, the daemon dies and the registry tag moves. The retry starts the original image on both receivers. |
 
 Each scenario prints elapsed seconds, successful registry GET response bytes,
 bulk UDP payload bytes, and HTTP fallback body bytes. For Couch jobs the

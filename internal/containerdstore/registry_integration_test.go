@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,15 @@ func TestRegistryImage(t *testing.T) {
 	defer func() { _ = release() }()
 	var read uint64
 	count := func(n uint64) { read += n }
+	stop := errors.New("journal unavailable")
+	registry.OnResolve = func(name string) error {
+		require.Equal(t, host+"/sample@"+manifest.Digest.String(), name)
+		return stop
+	}
+	_, _, err = store.FetchImage(ctx, registry, host+"/sample:latest", platform, count)
+	require.ErrorIs(t, err, stop)
+	require.Zero(t, requests.layerGets.Load())
+	registry.OnResolve = nil
 	name, blobs, err := store.FetchImage(ctx, registry, host+"/sample:latest", platform, count)
 	require.NoError(t, err)
 	require.Equal(t, host+"/sample@"+manifest.Digest.String(), name)

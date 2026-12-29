@@ -29,12 +29,16 @@ hyphens. The CLI generates a key when omitted and reports it on failure.
 
 On restart, queued jobs resume in order. Preparation consumes a run before
 fetching starts. A job gets one restart retry across preparation and delivery.
-An interrupted assignment continues
-to reserve the distributor until its deadline. The daemon then retries once
-with fresh transfer IDs after checking that the blob sequence is unchanged.
-Registry jobs retry the pinned image reference. Agent offers include an
-attempt ID. A request using an old offer gets HTTP 410. Agents can reuse content
-already committed to containerd.
+For a registry job, the daemon saves the selected platform manifest in
+`resolved_image` before fetching layers. Once pinned, a retry uses that
+digest even if the original tag moves. The original request stays available
+for idempotent submission.
+
+An interrupted assignment reserves the distributor until its deadline.
+The daemon then checks the blob sequence and retries with fresh transfer IDs.
+Persistent mTLS agents keep polling and accept the new attempt. Requests
+using an old offer get HTTP 410. Agents can reuse content already committed
+to containerd.
 
 The journal retains job outcomes, resolved images, and compact attempt
 accounting. The daemon saves the counters at assignment time, periodically

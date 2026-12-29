@@ -143,7 +143,8 @@ func (s *Service) saveRecord(ctx context.Context, prior, next Record) error {
 		var found bool
 		for i, record := range state.Jobs {
 			if record.Status.ID == prior.Status.ID {
-				if record.Status.Phase != prior.Status.Phase || record.Runs != prior.Runs || attemptID(record.Attempt) != attemptID(prior.Attempt) {
+				if record.Status.Phase != prior.Status.Phase || record.Runs != prior.Runs ||
+					record.Status.ResolvedImage != prior.Status.ResolvedImage || attemptID(record.Attempt) != attemptID(prior.Attempt) {
 					return fmt.Errorf("job %s changed before assignment update", prior.Status.ID)
 				}
 				state.Jobs[i], found = next, true

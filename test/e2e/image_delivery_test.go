@@ -57,6 +57,12 @@ func TestImageDeliveryLab(t *testing.T) {
 		s.startAgents()
 		measure(t, lab, measurement{Scenario: "restart"}, true, s.restart)
 	})
+	t.Run("restart-preparation", func(t *testing.T) {
+		s := newScenario(t, lab, "restart-preparation")
+		s.startContainerd(true)
+		s.startAgents()
+		s.restartPreparation()
+	})
 }
 
 func TestPrefetchedDelivery(t *testing.T) {

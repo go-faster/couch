@@ -63,6 +63,9 @@ func (s imageSource) prepare(ctx context.Context, req jobs.Request) (_ *jobs.Del
 	var blobs []ocispec.Descriptor
 	sourceCtx, sourceSpan := telemetry.Start(ctx, "couch.source.prepare")
 	if req.Registry {
+		s.registry.OnResolve = func(name string) error {
+			return jobs.PinRegistryImage(ctx, name)
+		}
 		name, blobs, err = s.store.FetchImage(sourceCtx, s.registry, req.Image, platform, func(size uint64) {
 			jobs.RecordOriginBytes(ctx, size)
 		})

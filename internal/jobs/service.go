@@ -169,9 +169,9 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		if err := waitForExpiry(parent, previous.ExpiresAt); err != nil {
 			return err
 		}
-		if request.Registry {
-			request.Image = entry.status.ResolvedImage
-		}
+	}
+	if request.Registry && entry.status.ResolvedImage != "" {
+		request.Image = entry.status.ResolvedImage
 	}
 	if entry.record.Runs >= maxRuns {
 		return s.finishPreparation(parent, entry, errors.New("job exhausted its restart retry budget"))
@@ -197,7 +197,11 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 	entry.account = account
 	s.mu.Unlock()
 
-	delivery, err := s.prepare(context.WithValue(ctx, accountingKey{}, account), request)
+	prepareCtx := context.WithValue(ctx, accountingKey{}, account)
+	if s.journal != nil && request.Registry {
+		prepareCtx = s.withRegistryPin(prepareCtx, entry)
+	}
+	delivery, err := s.prepare(prepareCtx, request)
 	account.preparation.Store(int64(time.Since(account.start)))
 	if parent.Err() != nil {
 		if delivery != nil {
@@ -206,6 +210,10 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		return parent.Err()
 	}
 	if err != nil {
+		return s.finishPreparation(parent, entry, err)
+	}
+	if request.Registry && entry.record.Status.ResolvedImage != "" && delivery.ResolvedImage != entry.record.Status.ResolvedImage {
+		err := errors.Join(errors.New("registry image changed after resolution"), delivery.Close())
 		return s.finishPreparation(parent, entry, err)
 	}
 	if previous != nil && !sameBlobs(previous.Blobs, delivery.Blobs) {
