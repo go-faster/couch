@@ -2,6 +2,28 @@
 
 Run on a disposable Linux Docker host with Go, kind, and kubectl.
 
+## Install Couch on a fresh cluster
+
+```sh
+COUCH_E2E=1 go test -tags=integration -run '^TestKindInstall$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+The test builds the release container locally, loads it into kind and applies
+the [Kustomize base](../../deploy/kubernetes/) with the local image tag. It
+provisions a coordinator certificate, separate node identities and a test
+registry. The lab uses the kind control-plane API address directly for the
+journal. See the [installation guide](../../docs/kubernetes.md).
+
+The coordinator and both agents use the nodes' containerd sockets. The test
+submits an image and checks that both workers confirm the multicast probe
+and that all transfers use encrypted multicast.
+Pods on each worker start from the resolved manifest without registry
+requests. A coordinator rollout preserves the completed job in the journal.
+The warm repeat uses no registry, multicast or fallback bytes. A second
+image exercises the mixed path with UDP blocked on one worker.
+
+## Compare delivery paths
+
 ```sh
 COUCH_E2E=1 go test -tags=integration -run '^TestImageDeliveryLab$' -v -count=1 -timeout=10m ./test/e2e
 ```

@@ -1,10 +1,10 @@
 # Keep the job queue across coordinator restarts
 
-Apply [the journal and RBAC example](../examples/kubernetes-journal.yaml) to a test cluster.
+Apply [the journal and RBAC manifest](../deploy/kubernetes/journal.yaml) to a test cluster.
 Point a single Couch daemon at the dedicated ConfigMap.
 
 ```sh
-kubectl --kubeconfig ./test.kubeconfig apply -f examples/kubernetes-journal.yaml
+kubectl --kubeconfig ./test.kubeconfig apply -f deploy/kubernetes/journal.yaml
 /tmp/couch daemon -kubeconfig ./test.kubeconfig \
   -kube-namespace couch-system -kube-journal couch-jobs
 ```

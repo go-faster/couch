@@ -56,7 +56,8 @@ For [encrypted multicast](docs/multicast-security.md), set
 Set `-coalesce-window 500ms` on the mTLS daemon to share layers across
 overlapping jobs. See the [three-image lab](test/e2e/README.md).
 See the [containerd walkthrough](docs/containerd-image.md).
-For Kubernetes workloads, use the [kubelet and CRI walkthrough](docs/kubelet.md).
+For Kubernetes, [install the coordinator and agents](docs/kubernetes.md)
+and see the [kubelet and CRI walkthrough](docs/kubelet.md).
 Use the [fleet policy](docs/fleet.md) to authorize node roles and inspect
 directed multicast paths.
 For metrics, traces, and structured logs, see [Couch telemetry](docs/telemetry.md).
