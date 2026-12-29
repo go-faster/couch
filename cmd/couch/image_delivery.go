@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 )
 
 type imageSource struct {
+	signer        crypto.Signer
 	fleet         *distributorFleet
 	store         *containerdstore.Store
 	registry      containerdstore.Registry
@@ -73,7 +75,7 @@ func (s imageSource) prepare(ctx context.Context, prep jobs.Preparation) (_ *job
 	if err != nil {
 		return nil, err
 	}
-	plan, err := imageplan.New(name, s.group, s.profile, blobs)
+	plan, err := s.newPlan(name, blobs)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +83,7 @@ func (s imageSource) prepare(ctx context.Context, prep jobs.Preparation) (_ *job
 	if s.limitFallback {
 		limiter = s.sender.newLimiter()
 	}
-	delivery, err := newImageDelivery(plan, req.Agents, s.store, limiter, s.fleet)
+	delivery, err := s.buildDelivery(ctx, plan, req.Agents, limiter, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +127,15 @@ type imageSession struct {
 	eligible func(string) bool
 }
 
-func newImageDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter, fleet *distributorFleet) (*imageDelivery, error) {
-	return buildDelivery(plan, targets, store, limiter, fleet, nil)
+func (s imageSource) newPlan(name string, blobs []ocispec.Descriptor) (imageplan.Plan, error) {
+	plan, err := imageplan.New(name, s.group, s.profile, blobs)
+	if err != nil {
+		return imageplan.Plan{}, err
+	}
+	for i := range plan.Transfers {
+		plan.Transfers[i].Encrypted = s.signer != nil
+	}
+	return plan, nil
 }
 
 type receiverPlan struct {
@@ -134,7 +143,8 @@ type receiverPlan struct {
 	positions []int
 }
 
-func buildDelivery(plan imageplan.Plan, targets []string, store *containerdstore.Store, limiter *rate.Limiter, fleet *distributorFleet, views map[string]receiverPlan) (*imageDelivery, error) {
+func (s imageSource) buildDelivery(ctx context.Context, plan imageplan.Plan, targets []string, limiter *rate.Limiter, views map[string]receiverPlan) (*imageDelivery, error) {
+	store, fleet := s.store, s.fleet
 	data := make(map[string][]byte)
 	var positions map[string][]int
 	if views == nil {
@@ -183,7 +193,7 @@ func buildDelivery(plan imageplan.Plan, targets []string, store *containerdstore
 				}
 			}
 		}
-		session, err := coordinator.NewSession(m, receivers)
+		session, err := s.newSession(ctx, m, receivers)
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +243,17 @@ func buildDelivery(plan imageplan.Plan, targets []string, store *containerdstore
 		_ = json.NewEncoder(w).Encode(report)
 	})
 	return delivery, nil
+}
+
+func (s imageSource) newSession(ctx context.Context, m protocol.Manifest, receivers []string) (*coordinator.Session, error) {
+	if !m.Encrypted {
+		return coordinator.NewSession(m, receivers)
+	}
+	expires, ok := ctx.Deadline()
+	if !ok {
+		return nil, errors.New("protected multicast requires a job deadline")
+	}
+	return coordinator.NewProtectedSession(m, receivers, expires, s.signer)
 }
 
 func (d *imageDelivery) reports() []coordinator.StatusReport {

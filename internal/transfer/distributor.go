@@ -18,6 +18,14 @@ func Send(ctx context.Context, manifest protocol.Manifest, src io.Reader, write 
 
 // SendWithAccounting is [Send] with an optional callback for successfully written datagrams.
 func SendWithAccounting(ctx context.Context, manifest protocol.Manifest, src io.Reader, write func([]byte) error, count func(size uint64, parity bool)) error {
+	return SendProtected(ctx, manifest, nil, src, write, count)
+}
+
+// SendProtected sends a transfer using its matching protection, or nil for v1.
+func SendProtected(ctx context.Context, manifest protocol.Manifest, protection *protocol.Protection, src io.Reader, write func([]byte) error, count func(size uint64, parity bool)) error {
+	if manifest.Encrypted != (protection != nil) || protection != nil && !protection.Matches(manifest) {
+		return errors.New("multicast protection does not match the manifest")
+	}
 	hash := sha256.New()
 	var datagram [protocol.MaxDatagramSize]byte
 	var payload [protocol.ChunkSize]byte
@@ -25,7 +33,16 @@ func SendWithAccounting(ctx context.Context, manifest protocol.Manifest, src io.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		encoded := p.AppendTo(datagram[:0])
+		var encoded []byte
+		if protection == nil {
+			encoded = p.AppendTo(datagram[:0])
+		} else {
+			var err error
+			encoded, err = protection.Seal(datagram[:0], p)
+			if err != nil {
+				return err
+			}
+		}
 		if err := write(encoded); err != nil {
 			return err
 		}
@@ -37,7 +54,7 @@ func SendWithAccounting(ctx context.Context, manifest protocol.Manifest, src io.
 	var parity *paritySender
 	if manifest.FECBlockCount() > 0 {
 		var err error
-		parity, err = newParitySender()
+		parity, err = newParitySender(manifest.ChunkSize())
 		if err != nil {
 			return err
 		}

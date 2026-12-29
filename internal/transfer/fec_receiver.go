@@ -24,14 +24,14 @@ type parityReceiver struct {
 	blocks [paritySlots]parityBlock
 }
 
-func newParityReceiver() (*parityReceiver, error) {
+func newParityReceiver(size int) (*parityReceiver, error) {
 	codec, err := newFECCodec()
 	if err != nil {
 		return nil, err
 	}
 	return &parityReceiver{
 		codec: codec,
-		data:  reedsolomon.AllocAligned(dataShards, protocol.ChunkSize),
+		data:  reedsolomon.AllocAligned(dataShards, size),
 	}, nil
 }
 
@@ -100,7 +100,7 @@ func (r *parityReceiver) reconstruct(blob *partialBlob, block *parityBlock, miss
 	}
 	for i := range parityShards {
 		if block.present&(uint8(1)<<i) != 0 {
-			shards[dataShards+i] = block.shards[i][:]
+			shards[dataShards+i] = block.shards[i][:blob.manifest.ChunkSize()]
 		}
 	}
 	if err := r.codec.ReconstructData(shards[:]); err != nil {
@@ -127,7 +127,7 @@ func (r *parityReceiver) loadData(blob *partialBlob, first, missing uint32, dst 
 		sequence := first + uint32(i)
 		length := blob.manifest.ChunkLen(sequence)
 		if length > 0 {
-			offset := int64(sequence) * protocol.ChunkSize
+			offset := int64(sequence) * int64(blob.manifest.ChunkSize())
 			if _, err := blob.dst.ReadAt(data[:length], offset); err != nil {
 				return fmt.Errorf("read chunk %d for FEC: %w", sequence, err)
 			}

@@ -13,14 +13,14 @@ type paritySender struct {
 	shards [][]byte
 }
 
-func newParitySender() (*paritySender, error) {
+func newParitySender(size int) (*paritySender, error) {
 	codec, err := newFECCodec()
 	if err != nil {
 		return nil, err
 	}
 	return &paritySender{
 		codec:  codec,
-		shards: reedsolomon.AllocAligned(shardCount, protocol.ChunkSize),
+		shards: reedsolomon.AllocAligned(shardCount, size),
 	}, nil
 }
 

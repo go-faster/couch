@@ -32,7 +32,7 @@ func (b *partialBlob) accept(p protocol.Packet) (bool, error) {
 }
 
 func (b *partialBlob) writeChunk(sequence uint32, payload []byte) error {
-	if _, err := b.dst.WriteAt(payload, int64(sequence)*protocol.ChunkSize); err != nil {
+	if _, err := b.dst.WriteAt(payload, int64(sequence)*int64(b.manifest.ChunkSize())); err != nil {
 		return fmt.Errorf("write chunk %d: %w", sequence, err)
 	}
 	b.seen[sequence/64] |= chunkBit(sequence)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
@@ -32,6 +33,13 @@ func (s *Session) Handler(repair http.Handler) http.Handler {
 	mux.HandleFunc(transfer+string(Failed), s.report(Failed))
 	if repair != nil {
 		mux.HandleFunc("/blobs/", func(w http.ResponseWriter, r *http.Request) {
+			if s.encrypted {
+				id := mtls.AgentID(r.Context())
+				if _, ok := s.byID[id]; !ok || !mtls.VerifiedAgent(r.Context(), id) {
+					http.Error(w, "blob requires an authenticated target", http.StatusForbidden)
+					return
+				}
+			}
 			response := &repairResponse{ResponseWriter: w, session: s, agent: mtls.AgentID(r.Context()), get: r.Method == http.MethodGet}
 			defer func() {
 				if response.started {
@@ -111,13 +119,30 @@ func (s *Session) probeReport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Session) announce(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("agent")
-	if _, ok := s.byID[id]; !ok || !mtls.AgentAllowed(r.Context(), id) {
+	index, ok := s.byID[id]
+	if !ok || !mtls.AgentAllowed(r.Context(), id) {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(s.manifest)
+	if !s.encrypted {
+		_, _ = w.Write(s.manifest)
+		return
+	}
+	if !mtls.VerifiedAgent(r.Context(), id) {
+		http.Error(w, "multicast grant requires mTLS", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	grant := s.grant
+	active := s.protection != nil && time.Now().Before(s.protection.Expires()) && s.phase != Finished && s.agents[index].Result == ""
+	s.mu.Unlock()
+	if !active || r.Context().Err() != nil {
+		http.Error(w, "multicast session ended", http.StatusGone)
+		return
+	}
+	_, _ = w.Write(grant)
 }
 
 func (s *Session) prepare(w http.ResponseWriter, r *http.Request) {

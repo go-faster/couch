@@ -20,7 +20,8 @@ type Datagrams interface {
 
 // Receiver assembles and verifies blobs. Its zero value receives only multicast.
 type Receiver struct {
-	Fallback Fallback
+	Fallback   Fallback
+	Protection *protocol.Protection
 	// MulticastIdle limits the wait for a new chunk when fallback is enabled.
 	MulticastIdle time.Duration
 	// StagingDir holds temporary files for content store receivers.
@@ -77,6 +78,9 @@ func discardStaging(f *os.File) {
 }
 
 func (r Receiver) receive(ctx context.Context, src Datagrams, blob *partialBlob) error {
+	if blob.manifest.Encrypted != (r.Protection != nil) || r.Protection != nil && !r.Protection.Matches(blob.manifest) {
+		return errors.New("multicast protection does not match the manifest")
+	}
 	total := blob.manifest.ChunkCount()
 	if total == 0 {
 		return nil
@@ -92,7 +96,7 @@ func (r Receiver) receive(ctx context.Context, src Datagrams, blob *partialBlob)
 	var parity *parityReceiver
 	if blob.manifest.FECBlockCount() > 0 {
 		var err error
-		parity, err = newParityReceiver()
+		parity, err = newParityReceiver(blob.manifest.ChunkSize())
 		if err != nil {
 			return err
 		}
@@ -105,7 +109,12 @@ func (r Receiver) receive(ctx context.Context, src Datagrams, blob *partialBlob)
 		if err != nil {
 			return r.finish(ctx, blob, err)
 		}
-		p, err := protocol.ParsePacket(datagram[:n])
+		var p protocol.Packet
+		if r.Protection == nil {
+			p, err = protocol.ParsePacket(datagram[:n])
+		} else {
+			p, err = r.Protection.Open(datagram[:n])
+		}
 		if err != nil {
 			continue
 		}
@@ -137,10 +146,18 @@ func acceptPacket(blob *partialBlob, parity *parityReceiver, p protocol.Packet) 
 }
 
 func (r Receiver) resetDeadline(src Datagrams) error {
-	if r.Fallback == nil || r.MulticastIdle <= 0 {
-		return nil
+	var deadline time.Time
+	if r.Protection != nil {
+		deadline = r.Protection.Expires()
 	}
-	if err := src.SetReadDeadline(time.Now().Add(r.MulticastIdle)); err != nil {
+	if r.Fallback == nil || r.MulticastIdle <= 0 {
+		if deadline.IsZero() {
+			return nil
+		}
+	} else if idle := time.Now().Add(r.MulticastIdle); deadline.IsZero() || idle.Before(deadline) {
+		deadline = idle
+	}
+	if err := src.SetReadDeadline(deadline); err != nil {
 		return fmt.Errorf("set multicast idle deadline: %w", err)
 	}
 	return nil

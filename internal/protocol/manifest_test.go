@@ -29,6 +29,7 @@ func manifestCases() []struct {
 		valid bool
 	}{
 		{name: "valid", json: sampleManifest, valid: true},
+		{name: "protected", json: replace(`"version":1`, `"version":2`), valid: true},
 		{name: "Reed–Solomon", json: replace("{", `{"fec":"rs32-4",`), valid: true},
 		{name: "unknown FEC", json: replace("{", `{"fec":"rs64-8",`)},
 		{name: "empty blob", json: replace("1179", "0"), valid: true},
