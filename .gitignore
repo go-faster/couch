@@ -2,6 +2,7 @@
 *.test
 *.out
 /dist/
+/couch-operator-*.tgz
 
 # Local design reference, not part of the repository.
 /_ref/

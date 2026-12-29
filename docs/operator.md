@@ -29,13 +29,17 @@ helm upgrade --install couch-operator deploy/helm/couch-operator \
   --set-string tls.secretName=couch-operator-tls
 ```
 
-Set `COUCH_VERSION` to a version of the Couch image containing
+The packaged chart defaults to the release image. For a source checkout,
+set `COUCH_VERSION` to a version of the Couch image containing
 `/usr/local/bin/couch-operator`. To pin an immutable image, use `image.digest=sha256:…` in
 place of `image.tag`. For a private registry, set `image.repository` and
 `imagePullSecrets` in a values file. The chart creates its own service account
 and RBAC by default. To use an existing account, set
 `serviceAccount.create=false` and `serviceAccount.name`. Set
 `rbac.create=false` if you manage its permissions separately.
+
+For the [Grafana dashboard](telemetry.md#grafana-dashboard), add
+`--set grafanaDashboard.enabled=true` to the Helm command.
 
 Upgrade with the same command and a new image version. Helm installs the
 CRD on first install. Apply any later CRD changes separately before upgrading.
