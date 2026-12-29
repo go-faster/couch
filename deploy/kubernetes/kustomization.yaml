@@ -4,3 +4,6 @@ resources:
   - journal.yaml
   - coordinator.yaml
   - agent.yaml
+images:
+  - name: ghcr.io/go-faster/couch
+    newTag: local

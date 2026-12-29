@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: couch
-          image: ghcr.io/go-faster/couch:latest
+          image: ghcr.io/go-faster/couch
           imagePullPolicy: IfNotPresent
           args:
             - agent

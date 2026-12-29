@@ -48,6 +48,47 @@ install -o 65532 -g 65532 -m 0444 agent.pem /etc/couch/agent/tls.crt
 install -o 65532 -g 65532 -m 0444 ca.pem /etc/couch/agent/ca.crt
 ```
 
+## Choose the Couch image
+
+The [Kustomization](../deploy/kubernetes/kustomization.yaml) sets the image
+for both workloads. The base uses the `local` tag for a build you load onto
+the nodes yourself. For a disposable kind cluster, build and load the image
+from the repository root.
+
+```sh
+platform="linux/$(go env GOARCH)"
+build=$(mktemp -d)
+CGO_ENABLED=0 go build -trimpath -o "$build/$platform/couch" ./cmd/couch
+docker build -f release.Dockerfile --build-arg TARGETPLATFORM="$platform" \
+  -t ghcr.io/go-faster/couch:local "$build"
+kind load docker-image ghcr.io/go-faster/couch:local --name "$CLUSTER"
+```
+
+For a registry deployment, set `images[0].newTag` to an available version or
+replace `newTag` with `digest: sha256:…` to pin the exact image. Both workloads
+use `IfNotPresent`, so use a new tag for each build. Check the rendered images
+before applying the manifests.
+
+```sh
+kubectl kustomize deploy/kubernetes | grep 'image:'
+```
+
+To keep a cluster-specific version outside the base, save an overlay as
+`deploy/local/kustomization.yaml` and use `kubectl apply -k deploy/local`
+in place of `kubectl apply -k deploy/kubernetes`. This example uses a
+private registry and a commit-specific tag.
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../kubernetes
+images:
+  - name: ghcr.io/go-faster/couch
+    newName: registry.example/couch
+    newTag: git-9b0d36f
+```
+
 ## Deploy
 
 Set `COORDINATOR` to the HTTPS URL including port 8443, `INTERFACE` to the
@@ -69,22 +110,6 @@ kubectl label node "$WORKER_A" "$WORKER_B" couch.go-faster.org/agent=true
 kubectl apply -k deploy/kubernetes
 kubectl -n couch-system rollout status deployment/couch-coordinator
 kubectl -n couch-system rollout status daemonset/couch-agent
-```
-
-The base uses `ghcr.io/go-faster/couch:latest`. To install your own build,
-use a Kustomize overlay with an image from the same revision as the
-manifests. For example, save this as `deploy/local/kustomization.yaml`
-and apply `kubectl apply -k deploy/local` in place of the base.
-
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - ../kubernetes
-images:
-  - name: ghcr.io/go-faster/couch
-    newName: registry.example/couch
-    newTag: my-build
 ```
 
 After updating certificates or configuration, restart the affected workload
