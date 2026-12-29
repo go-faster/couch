@@ -21,9 +21,10 @@ const (
 )
 
 type readCase struct {
-	name string
-	data string
-	ok   bool
+	name      string
+	data      string
+	canonical string
+	ok        bool
 }
 
 func readCases() []readCase {
@@ -36,6 +37,12 @@ func readCases() []readCase {
 		{name: "registration on config", data: strings.Replace(shared, `"index":1`, `"index":0`, 1)},
 		{name: "missing final registration", data: strings.Replace(shared, "couch-demo:local", "another", 1)},
 		{name: "image plan", data: fixture, ok: true},
+		{
+			name:      "empty registrations",
+			data:      strings.Replace(fixture, `"transfers"`, `"registrations":[],"transfers"`, 1),
+			canonical: fixture,
+			ok:        true,
+		},
 		{name: "image plan with channel probe", data: withProbe, ok: true},
 		{name: "probe ID collides with blob", data: strings.Replace(withProbe, "00000000000000000000000000000003", "00000000000000000000000000000001", 1)},
 		{name: "oversized probe ID", data: strings.Replace(withProbe, "00000000000000000000000000000003", strings.Repeat("a", 64), 1)},
@@ -99,7 +106,14 @@ func TestRead(t *testing.T) {
 			require.Equal(t, int64(42), p.Target().Size)
 			var encoded bytes.Buffer
 			require.NoError(t, p.Write(&encoded))
-			require.JSONEq(t, tt.data, encoded.String())
+			want := tt.data
+			if tt.canonical != "" {
+				want = tt.canonical
+			}
+			require.JSONEq(t, want, encoded.String())
+			got, err := Read(&encoded)
+			require.NoError(t, err)
+			require.Equal(t, p, got)
 		})
 	}
 }
