@@ -49,7 +49,7 @@ func (c *Client) Fetch(ctx context.Context, req transfer.RangeRequest) (io.ReadC
 		return nil, errors.New("fallback range exceeds blob size")
 	}
 	end := req.Offset + req.Length - 1
-	endpoint := c.base.JoinPath(blobPath(req.Digest))
+	endpoint := c.base.JoinPath(blobPath(req.Digest)) // #nosec G125 -- Fixed prefix and hex-encoded SHA-256 digest.
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), http.NoBody)
 	if err != nil {
 		return nil, err

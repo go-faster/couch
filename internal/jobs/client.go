@@ -14,6 +14,8 @@ import (
 
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/go-faster/couch/internal/mtls"
 )
 
 // Client submits jobs and retrieves status and agent offers.
@@ -65,7 +67,7 @@ func (c Client) SubmitWithKey(ctx context.Context, address string, req Request, 
 	if job.ID == "" {
 		return "", fmt.Errorf("coordinator returned an empty job ID")
 	}
-	return url.JoinPath(endpoint, job.ID)
+	return JobURL(address, job.ID)
 }
 
 // DeliveryURL is the base URL for the agent control and repair endpoints.
@@ -110,11 +112,14 @@ func (c Client) Cancel(ctx context.Context, jobURL string) error {
 
 // Next returns the active job for an agent, excluding the previous attempt.
 func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, error) {
+	if !mtls.ValidID(agent) {
+		return Offer{}, errors.New("invalid agent ID")
+	}
 	base, err := url.Parse(address)
 	if err != nil {
 		return Offer{}, err
 	}
-	endpoint := base.JoinPath(agentPath, agent, "job")
+	endpoint := base.JoinPath(agentPath, url.PathEscape(agent), "job")
 	query := endpoint.Query()
 	query.Set("after", after)
 	endpoint.RawQuery = query.Encode()
@@ -150,12 +155,22 @@ func (c Client) Next(ctx context.Context, address, agent, after string) (Offer, 
 
 // JobURL returns a job's status URL for its coordinator.
 func JobURL(address, id string) (string, error) {
-	return url.JoinPath(address, jobsPath, id)
+	if !mtls.ValidID(id) {
+		return "", errors.New("invalid job ID")
+	}
+	return url.JoinPath(address, jobsPath, url.PathEscape(id))
 }
 
 // JobURL pins every agent request to the offered attempt.
 func (o Offer) JobURL(address string) (string, error) {
-	return url.JoinPath(address, jobsPath, o.ID, "attempts", o.Attempt)
+	job, err := JobURL(address, o.ID)
+	if err != nil {
+		return "", err
+	}
+	if !mtls.ValidID(o.Attempt) {
+		return "", errors.New("invalid attempt ID")
+	}
+	return url.JoinPath(job, "attempts", url.PathEscape(o.Attempt))
 }
 
 func responseError(action string, resp *http.Response) error {

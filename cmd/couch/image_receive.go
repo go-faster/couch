@@ -108,7 +108,7 @@ func (r imageReceiver) blob(ctx context.Context, plan imageplan.Plan, i int, sto
 		telemetry.End(span, retErr)
 	}()
 	m := plan.Transfers[i]
-	endpoint, err := url.JoinPath(r.address, imageplan.TransferPath(m.TransferID))
+	endpoint, err := url.JoinPath(r.address, imageplan.TransferPath(m.TransferID)) // #nosec G125 -- Fixed prefix and hex-encoded transfer ID.
 	if err != nil {
 		return err
 	}

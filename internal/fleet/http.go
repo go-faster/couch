@@ -84,7 +84,7 @@ func Report(ctx context.Context, client *http.Client, address, id string, capabi
 	if !mtls.ValidID(id) {
 		return errors.New("invalid fleet node ID")
 	}
-	endpoint, err := url.JoinPath(address, nodesPath, id)
+	endpoint, err := url.JoinPath(address, nodesPath, url.PathEscape(id))
 	if err != nil {
 		return err
 	}
