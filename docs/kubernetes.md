@@ -58,7 +58,8 @@ from the repository root.
 ```sh
 platform="linux/$(go env GOARCH)"
 build=$(mktemp -d)
-CGO_ENABLED=0 go build -trimpath -o "$build/$platform/couch" ./cmd/couch
+mkdir -p "$build/$platform"
+CGO_ENABLED=0 go build -trimpath -o "$build/$platform/" ./cmd/couch ./cmd/couch-operator
 docker build -f release.Dockerfile --build-arg TARGETPLATFORM="$platform" \
   -t ghcr.io/go-faster/couch:local "$build"
 kind load docker-image ghcr.io/go-faster/couch:local --name "$CLUSTER"

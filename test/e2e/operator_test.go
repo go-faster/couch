@@ -69,8 +69,8 @@ spec:
     - name: operator
       image: ghcr.io/go-faster/couch:%s
       imagePullPolicy: Never
+      command: ["/usr/local/bin/couch-operator"]
       args:
-        - operator
         - -namespace=%s
         - -coordinator=%s
         - -tls-cert=/tls/tls.crt

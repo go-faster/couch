@@ -1,7 +1,7 @@
 # Couch telemetry
 
-`couch daemon` and `couch agent` use go-faster/sdk. They log JSON to stderr
-and default to the service names `couch-daemon` and `couch-agent`.
+`couch daemon`, `couch agent` and `couch-operator` use go-faster/sdk. They log
+JSON to stderr under `couch-daemon`, `couch-agent` and `couch-operator`.
 Set `OTEL_SERVICE_NAME` to override the name.
 
 ## Local collector

@@ -1,4 +1,5 @@
-package main
+// Package cli provides the common Couch command entry points.
+package cli
 
 import (
 	"context"
@@ -14,7 +15,8 @@ import (
 	"github.com/go-faster/couch/internal/telemetry"
 )
 
-func runService(args []string) {
+// RunService runs a long-lived command with the Couch SDK configuration.
+func RunService(name string, run func(context.Context) error) {
 	// The SDK defaults to OTLP. Start network exporters only when configured.
 	for _, signal := range []string{"METRICS", "TRACES", "LOGS"} {
 		name := "OTEL_" + signal + "_EXPORTER"
@@ -30,7 +32,7 @@ func runService(args []string) {
 		if err != nil {
 			return err
 		}
-		err = run(ctx, args)
+		err = run(ctx)
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -44,6 +46,6 @@ func runService(args []string) {
 		app.WithModulePath("github.com/go-faster/couch"),
 		// Avoid process.command_args, which can contain image and agent names.
 		app.WithResourceOptions(resource.WithTelemetrySDK(), resource.WithProcessRuntimeName()),
-		app.WithServiceName("couch-"+args[0]),
+		app.WithServiceName(name),
 	)
 }

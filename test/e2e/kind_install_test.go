@@ -193,6 +193,7 @@ func (s *scenario) installOverlay() string {
 	platform := filepath.Join(build, lab.platform)
 	require.NoError(s.t, os.MkdirAll(platform, 0o700))
 	require.NoError(s.t, os.Link(filepath.Join(lab.dir, "couch"), filepath.Join(platform, "couch")))
+	lab.buildBinary(s.t, "couch-operator", platform)
 	image := "ghcr.io/go-faster/couch:" + lab.name
 	cmd := exec.CommandContext(ctx, "docker", "build", "--file", "../../release.Dockerfile",
 		"--build-arg", "TARGETPLATFORM="+lab.platform, "--tag", image, build)

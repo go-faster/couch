@@ -10,6 +10,7 @@ on:
       - release.Dockerfile
       - release.test.sh
       - cmd/couch/**
+      - cmd/couch-operator/**
       - internal/**
       - go.mod
       - go.sum

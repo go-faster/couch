@@ -2,7 +2,8 @@ version: 2
 project_name: couch
 
 builds:
-  - id: couch
+  - &linux-build
+    id: couch
     main: ./cmd/couch
     binary: couch
     env:
@@ -15,6 +16,10 @@ builds:
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [linux]
     goarch: [amd64, arm64]
+  - <<: *linux-build
+    id: couch-operator
+    main: ./cmd/couch-operator
+    binary: couch-operator
 
 archives:
   - formats: [tar.gz]

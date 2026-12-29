@@ -12,6 +12,7 @@ import (
 	"github.com/go-faster/sdk/zctx"
 	"go.uber.org/zap"
 
+	"github.com/go-faster/couch/internal/cli"
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/coordinator"
 	"github.com/go-faster/couch/internal/mtls"
@@ -50,7 +51,7 @@ func receive(ctx context.Context, args []string) error {
 	timeout := flags.Duration("timeout", 2*time.Minute, "time allowed for setup, transfer, and verification")
 	var options agentOptions
 	var tlsFiles mtls.Files
-	tlsFlags(flags, &tlsFiles)
+	cli.TLSFlags(flags, &tlsFiles)
 	flags.StringVar(&options.output, "output", "", "destination file (must not exist)")
 	flags.StringVar(&options.containerdSocket, "containerd-socket", "", "commit the verified blob via this containerd socket")
 	flags.StringVar(&options.containerdNamespace, "containerd-namespace", "default", "containerd content namespace")

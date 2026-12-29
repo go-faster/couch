@@ -19,7 +19,7 @@ a local process, pass the path to a restricted kubeconfig.
 
 ```sh
 kubectl apply -f deploy/helm/couch-operator/crds/imageprewarm.yaml
-couch operator -namespace couch-system -coordinator "$COORDINATOR" \
+couch-operator -namespace couch-system -coordinator "$COORDINATOR" \
   -tls-cert operator.pem -tls-key operator.key -tls-ca ca.pem
 ```
 
