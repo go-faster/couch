@@ -102,13 +102,28 @@ func (s *scenario) verifyMixedInstall() {
 
 func (s *scenario) kubectl(args ...string) {
 	s.t.Helper()
+	mustCommand(s.t, s.kubeCommand(args...)...)
+}
+
+func (s *scenario) kubeCommand(args ...string) []string {
 	base := []string{"kubectl", "--kubeconfig", filepath.Join(s.lab.dir, "kubeconfig"), "-n", couchNamespace}
-	mustCommand(s.t, append(base, args...)...)
+	return append(base, args...)
 }
 
 func (s *scenario) waitForRollout(workload string) {
 	s.t.Helper()
-	s.kubectl("rollout", "status", workload, "--timeout=35s")
+	_, err := command(s.t.Context(), s.kubeCommand("rollout", "status", workload, "--timeout=35s")...)
+	if err != nil {
+		for _, args := range [][]string{
+			{"get", "pods", "-o", "wide"},
+			{"describe", "pods"},
+			{"logs", "-l", "app.kubernetes.io/name=couch", "--prefix", "--tail=30"},
+		} {
+			out, logErr := command(s.t.Context(), s.kubeCommand(args...)...)
+			s.t.Logf("%v: %s %v", args, out, logErr)
+		}
+	}
+	require.NoError(s.t, err)
 }
 
 func (s *scenario) installCouch() {
@@ -116,7 +131,10 @@ func (s *scenario) installCouch() {
 	lab := s.lab
 	s.kubectl("create", "namespace", couchNamespace)
 	s.kubectl("label", "node", lab.sender, "couch.go-faster.org/coordinator=true")
+	// On kind's private bridge, host-network pods can reach the API directly
+	// even when the cluster Service IP is unavailable.
 	s.kubectl("create", "configmap", "couch-config",
+		"--from-literal=KUBERNETES_SERVICE_HOST="+lab.ip, "--from-literal=KUBERNETES_SERVICE_PORT=6443",
 		"--from-literal=COORDINATOR="+lab.address, "--from-literal=INTERFACE=eth0",
 		"--from-literal=REGISTRY_HOSTS="+lab.origin, "--from-literal=REGISTRY_HTTP_HOST="+lab.origin)
 	s.installIdentities()
