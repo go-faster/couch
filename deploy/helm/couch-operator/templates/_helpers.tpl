@@ -16,7 +16,7 @@
 {{- end -}}
 {{- printf "%s@%s" $image.repository $image.digest -}}
 {{- else -}}
-{{- $tag := required "set image.tag or image.digest" $image.tag -}}
+{{- $tag := required "set image.tag or image.digest" (default .Chart.AppVersion $image.tag) -}}
 {{- if or (eq $tag "latest") (not (regexMatch "^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$" $tag)) -}}
 {{- fail "image.tag must be a versioned OCI tag" -}}
 {{- end -}}

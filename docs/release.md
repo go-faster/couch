@@ -5,6 +5,10 @@ tag such as `v0.1.0`. It builds Linux amd64 and arm64 archives and packages
 for Debian, RPM, Alpine and Arch Linux. The GitHub release includes
 `checksums.txt` with SHA-256 checksums for all downloads.
 
+The release also includes `couch-operator-0.1.0.tgz` for `v0.1.0`.
+The chart defaults to the matching Couch image tag. See the [operator guide](operator.md)
+and the [optional Grafana dashboard](telemetry.md#grafana-dashboard).
+
 The multi-platform image is `ghcr.io/go-faster/couch:v0.1.0`. Stable releases
 also update `latest`. A prerelease such as `v0.1.0-rc.1` gets its own version
 tag. Package filenames use the version without the leading `v`.
@@ -16,7 +20,7 @@ user. Provide access to the containerd socket for the daemon and image agents.
 
 ## Test a snapshot
 
-Use GoReleaser v2.20.7, Docker with Buildx, and the Go version from
+Use GoReleaser v2.20.7, Helm v4.3.3, Docker with Buildx, and the Go version from
 `go.mod`. Run these commands from the repository root.
 
 ```sh
@@ -30,3 +34,7 @@ images with `-amd64` and `-arm64` suffixes. The smoke test checks the
 downloads, compares the native archive and Debian binaries, and runs
 both version commands from the package and image. The workflow also runs this
 check on release-related pull requests and manual dispatches.
+
+GoReleaser packages the chart in the repository root before creating
+`dist/`. The smoke test copies the chart into `dist/`, verifies its
+checksum, runs Helm lint and renders the matching image and dashboard.

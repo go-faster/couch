@@ -2,11 +2,21 @@
 set -euo pipefail
 
 cd dist
-sha256sum --check --strict checksums.txt
 version=$(jq -er .version metadata.json)
 native=$(jq -er .runtime.goarch metadata.json)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+
+chart="couch-operator-${version}.tgz"
+# GoReleaser requires an empty dist directory after the before hooks.
+cp "../$chart" "$chart"
+sha256sum --check --strict checksums.txt
+test -s "$chart"
+helm lint --strict "$chart" --set-string coordinator.url=https://coordinator.example:8443
+helm template couch-operator "$chart" --set-string coordinator.url=https://coordinator.example:8443 \
+  --set grafanaDashboard.enabled=true > "$scratch/manifest.yaml"
+grep -Fq "ghcr.io/go-faster/couch:v$version" "$scratch/manifest.yaml"
+grep -Fq 'grafana_dashboard: "1"' "$scratch/manifest.yaml"
 
 for arch in amd64 arm64; do
   prefix="couch_${version}_linux_${arch}"

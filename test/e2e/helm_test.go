@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ func TestHelmOperator(t *testing.T) {
 	s := newKindScenario(t)
 	s.createOperatorSecret()
 	s.installChart("install", s.lab.name)
+	s.checkDashboard()
 	s.checkOperatorPermissions("prewarm")
 	s.verifyPrewarm()
 	original := s.waitForPrewarm("example", "Complete")
@@ -39,6 +41,7 @@ func TestHelmOperator(t *testing.T) {
 	_, err = result(cmd)
 	require.NoError(t, err)
 	s.installChart("upgrade", next)
+	s.checkDashboard()
 	require.Equal(t, original, s.waitForPrewarm("example", "Complete"))
 	s.requestPrewarm("after-upgrade", original.ResolvedImage)
 	updated := s.waitForPrewarm("after-upgrade", "Complete")
@@ -46,7 +49,7 @@ func TestHelmOperator(t *testing.T) {
 	require.Equal(t, original.ResolvedImage, updated.ResolvedImage)
 
 	s.helm("uninstall", "prewarm", "--wait", "--timeout=90s")
-	for _, resource := range []string{"deployment/prewarm", "serviceaccount/prewarm", "role/prewarm",
+	for _, resource := range []string{"deployment/prewarm", "serviceaccount/prewarm", "role/prewarm", "configmap/prewarm-dashboard",
 		"rolebinding/prewarm", "clusterrole/couch-system-prewarm-nodes", "clusterrolebinding/couch-system-prewarm-nodes"} {
 		require.Empty(t, mustCommand(t, s.kubeCommand("get", resource, "--ignore-not-found", "-o", "name")...))
 	}
@@ -70,10 +73,27 @@ func (s *scenario) installChart(action, tag string) {
 	s.helm(action, "prewarm", "../../deploy/helm/couch-operator", "--wait", "--timeout=90s",
 		"--set-string", "image.tag="+tag, "--set-string", "image.pullPolicy=Never",
 		"--set-string", "coordinator.url="+s.lab.address, "--set-string", "tls.secretName=prewarm-tls",
+		"--set", "grafanaDashboard.enabled=true",
 		"--set-string", "extraEnv[0].name=KUBERNETES_SERVICE_HOST", "--set-string", "extraEnv[0].value="+s.lab.ip,
 		"--set-string", "extraEnv[1].name=KUBERNETES_SERVICE_PORT", "--set-string", "extraEnv[1].value=6443")
 	s.waitForRollout("deployment/prewarm")
 	actual := mustCommand(s.t, s.kubeCommand("get", "pod", "-l", "app.kubernetes.io/instance=prewarm",
 		"-o", "jsonpath={.items[0].spec.containers[0].image}")...)
 	require.Equal(s.t, "ghcr.io/go-faster/couch:"+tag, actual)
+}
+
+func (s *scenario) checkDashboard() {
+	s.t.Helper()
+	text := mustCommand(s.t, s.kubeCommand("get", "configmap/prewarm-dashboard", "-o", "json")...)
+	var cm struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+		Data map[string]string `json:"data"`
+	}
+	require.NoError(s.t, json.Unmarshal([]byte(text), &cm))
+	require.Equal(s.t, "1", cm.Metadata.Labels["grafana_dashboard"])
+	expected, err := os.ReadFile("../../deploy/helm/couch-operator/dashboards/couch.json")
+	require.NoError(s.t, err)
+	require.JSONEq(s.t, string(expected), cm.Data["couch.json"])
 }

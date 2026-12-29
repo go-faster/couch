@@ -63,6 +63,8 @@ coordinator job for the selected workers.
 Use the [fleet policy](docs/fleet.md) to authorize node roles and inspect
 directed multicast paths.
 For metrics, traces, and structured logs, see [Couch telemetry](docs/telemetry.md).
+The [Grafana dashboard](docs/telemetry.md#grafana-dashboard) is available
+through the operator Helm chart.
 
 ## Protocol
 

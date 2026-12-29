@@ -1,6 +1,10 @@
 version: 2
 project_name: couch
 
+before:
+  hooks:
+    - helm package deploy/helm/couch-operator --version {{ .Version }} --app-version v{{ .Version }}
+
 builds:
   - &linux-build
     id: couch
@@ -72,6 +76,8 @@ dockers_v2:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  extra_files:
+    - glob: couch-operator-{{ .Version }}.tgz
 
 snapshot:
   version_template: "{{ .Version }}-snapshot.{{ .ShortCommit }}"
@@ -80,11 +86,34 @@ release:
   github:
     owner: go-faster
     name: couch
+  extra_files:
+    - glob: couch-operator-{{ .Version }}.tgz
   prerelease: auto
-  footer: |
-    ## Container image
+  header: |
+    {{ if eq .Version "0.1.0" -}}
+    Couch's first alpha release distributes immutable blobs and prewarms
+    Linux containerd workers from an OCI registry. A single coordinator
+    probes the multicast path, sends encrypted image layers and repairs
+    missing data over HTTPS. The Kubernetes deployment uses mTLS and a
+    ConfigMap journal for restart recovery.
 
-    `ghcr.io/go-faster/couch:v{{ .Version }}`
+    The operator turns a namespaced ImagePrewarm request into one job for
+    the selected workers. Use the resolved platform digest with
+    `imagePullPolicy: IfNotPresent` to start workloads from local content.
+
+    The durable coordinator processes one job at a time. Shared-layer
+    scheduling across jobs uses the in-memory mode.
+    {{- end }}
+  footer: |
+    ## Install
+
+    The Linux packages and `ghcr.io/go-faster/couch:v{{ .Version }}` include both
+    `couch` and `couch-operator`. See the [Kubernetes guide](https://github.com/go-faster/couch/blob/v{{ .Version }}/docs/kubernetes.md)
+    for the coordinator and agents.
+
+    The `couch-operator-{{ .Version }}.tgz` Helm chart defaults to the matching
+    image. See the [operator guide](https://github.com/go-faster/couch/blob/v{{ .Version }}/docs/operator.md)
+    for mTLS setup, prewarm requests and the optional Grafana dashboard.
 
 changelog:
   sort: asc
