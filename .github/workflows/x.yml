@@ -31,6 +31,7 @@ jobs:
     uses: go-faster/x/.github/workflows/cover.yml@cd062192c26c80730074aeaf4c5d660b66e04dfc
     with:
       go-version-file: go.mod
+      coverage-cmd: make coverage-etcd
   private-coverage:
     if: ${{ github.event.repository.private }}
     runs-on: ubuntu-latest

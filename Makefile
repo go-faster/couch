@@ -6,6 +6,10 @@ coverage:
 	@./go.coverage.sh
 .PHONY: coverage
 
+coverage-etcd:
+	@./go.coverage.sh --etcd
+.PHONY: coverage-etcd
+
 test_fast:
 	go test ./...
 .PHONY: test_fast
