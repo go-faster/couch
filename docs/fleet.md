@@ -4,6 +4,7 @@ Use the [mTLS image setup](containerd-image.md) with a daemon server
 certificate that has the HTTPS host SAN and the URI SAN
 `spiffe://couch/distributor/store-a`. Give the receiver its usual
 `spiffe://couch/agent/worker-a` client identity.
+See [certificate generation](certificates.md) for both roles.
 
 Save the grants below as `fleet.json` on the daemon host. Roles are opt-in
 when `-fleet-policy` is set. Only the operator can supply placement hints.
