@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func (l *lab) issueCertificates(t *testing.T) {
+func (l *lab) issueCertificates(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	now := time.Now()
 	ca := &x509.Certificate{
@@ -45,6 +45,7 @@ func (l *lab) issueCertificates(t *testing.T) {
 	for i, r := range l.receivers {
 		l.issueLeaf(t, ca, key, r.id, clientCertificate(int64(i)+4, "/agent/"+r.id))
 	}
+	return key
 }
 
 func clientCertificate(serial int64, path string) *x509.Certificate {

@@ -121,6 +121,38 @@ the previous credentials in use until the replacement is readable.
 Restart workloads to change environment variables. Keep the `couch-jobs`
 ConfigMap across coordinator restarts.
 
+## Issue the coordinator certificate with cert-manager
+
+The [cert-manager overlay](../deploy/kubernetes-cert-manager/) adds a
+Service and a server Certificate. Use a private `Issuer` named
+`couch-issuer` in `couch-system`. Give the coordinator, operator and agents
+the same trust bundle. The issuer must support client and server
+certificates and the Couch URI identities.
+
+```sh
+kubectl apply -f deploy/kubernetes/journal.yaml
+kubectl -n couch-system create configmap couch-ca --from-file=ca.crt=ca.pem
+kubectl -n couch-system wait --for=condition=Ready issuer/couch-issuer --timeout=60s
+export COORDINATOR=https://couch-coordinator.couch-system.svc:8443
+```
+
+Use this address when creating `couch-config`. Provision the worker
+identities and node labels as above. Apply the overlay in place of the
+base and use the same image tag override.
+
+```sh
+kubectl apply -k deploy/kubernetes-cert-manager
+kubectl -n couch-system wait --for=condition=Ready certificate/couch-coordinator --timeout=90s
+kubectl -n couch-system rollout status deployment/couch-coordinator
+```
+
+The Service DNS name works inside the cluster. For an external address,
+include its DNS name or IP in the [Certificate](../deploy/kubernetes-cert-manager/certificate.yaml).
+The Secret supplies the leaf and private key. The `couch-ca` ConfigMap
+supplies trust independently, so it can contain both roots during a CA
+rotation. The [operator chart](operator.md#use-cert-manager) can use the
+same issuer and trust bundle.
+
 ## Prewarm a workload
 
 From the operator machine, submit an image for the selected workers.

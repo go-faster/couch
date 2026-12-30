@@ -12,6 +12,15 @@ coordinator:
 
 tls:
   secretName: couch-operator-tls
+  # Set issuerRef.name to request a client certificate from cert-manager.
+  issuerRef:
+    name: ""
+    kind: Issuer
+    group: cert-manager.io
+  # Defaults to the release name. Keep this identity stable across renewals.
+  operatorID: ""
+  # A separate trust bundle containing ca.crt. Required with issuerRef.
+  caConfigMap: ""
 
 serviceAccount:
   create: true

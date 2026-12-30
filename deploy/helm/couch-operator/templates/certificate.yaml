@@ -1,0 +1,32 @@
+{{- $tls := .Values.tls -}}
+{{- if $tls.issuerRef.name -}}
+{{- $id := default .Release.Name $tls.operatorID -}}
+{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$" $id) -}}
+{{- fail "tls.operatorID must be a valid Couch identity" -}}
+{{- end -}}
+{{- if not $tls.caConfigMap -}}
+{{- fail "tls.caConfigMap is required with tls.issuerRef.name" -}}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "couch-operator.selector" . | nindent 4 }}
+spec:
+  secretName: {{ required "tls.secretName is required" $tls.secretName | quote }}
+  issuerRef:
+    name: {{ $tls.issuerRef.name | quote }}
+    kind: {{ $tls.issuerRef.kind | quote }}
+    group: {{ $tls.issuerRef.group | quote }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - client auth
+  uris:
+    - {{ printf "spiffe://couch/operator/%s" $id | quote }}
+{{- end }}
