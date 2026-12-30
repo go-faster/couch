@@ -50,12 +50,12 @@ and agents.
 
 ## Shared scheduler
 
-The [scheduler library](../internal/jobskube/scheduler.go) uses a dedicated
+The [scheduler library](../internal/jobscheduler/scheduler.go) uses a dedicated
 ConfigMap per source locality. Open it with `jobskube.OpenScheduler` and the
 same queue limits, source and ingress budget on every restart. The serial
 daemon and the shared scheduler require separate journals.
 
-Submit authorized jobs through `Subscribe`. A [driver](../internal/jobskube/reconcile.go)
+Submit authorized jobs through `Subscribe`. A [driver](../internal/jobscheduler/reconcile.go)
 can run the reconciliation loop with `Run`. Its first observation includes
 the recovered fetches and casts. Check node state against their generations,
 report finished attempts and supply fresh verified inventory. Call `Notify`

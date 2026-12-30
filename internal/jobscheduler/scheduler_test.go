@@ -1,4 +1,4 @@
-package jobskube
+package jobscheduler
 
 import (
 	"context"
