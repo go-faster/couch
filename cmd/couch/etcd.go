@@ -11,6 +11,7 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
 
 	"github.com/go-faster/couch/internal/mtls"
 )
@@ -51,11 +52,11 @@ func (o etcdOptions) config(ctx context.Context) (clientv3.Config, error) {
 		}
 	}
 	if o.files.Enabled() {
-		var err error
-		cfg.TLS, err = o.files.ClientTLS()
+		creds, err := o.files.GRPC()
 		if err != nil {
 			return cfg, fmt.Errorf("load etcd TLS: %w", err)
 		}
+		cfg.DialOptions = append(cfg.DialOptions, grpc.WithTransportCredentials(creds))
 	}
 	return cfg, nil
 }

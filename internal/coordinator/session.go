@@ -3,7 +3,6 @@ package coordinator
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -100,7 +99,7 @@ const (
 type Session struct {
 	manifest    []byte
 	encrypted   bool
-	grant       []byte
+	grant       *protocol.Grant
 	protection  *protocol.Protection
 	id          protocol.TransferID
 	transferID  string
@@ -142,13 +141,13 @@ func NewSession(manifest protocol.Manifest, agents []string) (*Session, error) {
 	return newSession(manifest, agents)
 }
 
-// NewProtectedSession creates a signed per-blob grant for authorized targets.
-func NewProtectedSession(manifest protocol.Manifest, agents []string, expires time.Time, signer crypto.Signer) (*Session, error) {
+// NewProtectedSession prepares a per-blob grant for authorized targets.
+func NewProtectedSession(manifest protocol.Manifest, agents []string, expires time.Time) (*Session, error) {
 	s, err := newSession(manifest, agents)
 	if err != nil {
 		return nil, err
 	}
-	s.protection, s.grant, err = protocol.NewGrant(manifest, expires, signer)
+	s.protection, s.grant, err = protocol.PrepareGrant(manifest, expires)
 	if err != nil {
 		return nil, err
 	}

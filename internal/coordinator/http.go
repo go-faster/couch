@@ -142,7 +142,12 @@ func (s *Session) announce(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "multicast session ended", http.StatusGone)
 		return
 	}
-	_, _ = w.Write(grant)
+	wire, err := grant.Sign(mtls.Signer(r.Context()))
+	if err != nil {
+		http.Error(w, "sign multicast grant", http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(wire)
 }
 
 func (s *Session) prepare(w http.ResponseWriter, r *http.Request) {

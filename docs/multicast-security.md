@@ -31,7 +31,8 @@ v1 and require a trusted network.
 ## What the session protects
 
 - Each blob gets a fresh random 256-bit key. The daemon signs the v2 manifest,
-  key and job deadline with its TLS private key. Only an authenticated
+  key and job deadline with the TLS key for the agent's connection. A renewed
+  certificate can sign a grant for the same transfer. Only an authenticated
   target of that transfer can obtain the grant. Shared jobs check the
   receiver's subscription for each blob.
 - The agent verifies the signature against the verified TLS peer and

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +31,7 @@ import (
 )
 
 type imageSource struct {
-	signer        crypto.Signer
+	encrypted     bool
 	fleet         *distributorFleet
 	store         *containerdstore.Store
 	registry      containerdstore.Registry
@@ -133,7 +132,7 @@ func (s imageSource) newPlan(name string, blobs []ocispec.Descriptor) (imageplan
 		return imageplan.Plan{}, err
 	}
 	for i := range plan.Transfers {
-		plan.Transfers[i].Encrypted = s.signer != nil
+		plan.Transfers[i].Encrypted = s.encrypted
 	}
 	return plan, nil
 }
@@ -253,7 +252,7 @@ func (s imageSource) newSession(ctx context.Context, m protocol.Manifest, receiv
 	if !ok {
 		return nil, errors.New("protected multicast requires a job deadline")
 	}
-	return coordinator.NewProtectedSession(m, receivers, expires, s.signer)
+	return coordinator.NewProtectedSession(m, receivers, expires)
 }
 
 func (d *imageDelivery) reports() []coordinator.StatusReport {

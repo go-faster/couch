@@ -48,13 +48,23 @@ func grantAlgorithm(public crypto.PublicKey) (x509.SignatureAlgorithm, error) {
 
 // NewGrant creates a fresh session and a signed, secret announcement for its targets.
 func NewGrant(m Manifest, expires time.Time, signer crypto.Signer) (*Protection, []byte, error) {
-	if signer == nil {
-		return nil, nil, errors.New("missing multicast signing key")
-	}
-	algorithm, err := grantAlgorithm(signer.Public())
+	p, g, err := PrepareGrant(m, expires)
 	if err != nil {
 		return nil, nil, err
 	}
+	wire, err := g.Sign(signer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p, wire, nil
+}
+
+// Grant holds one transfer's secret announcement. Sign it separately for
+// each TLS peer so certificate rotation never changes the group key.
+type Grant struct{ payload grant }
+
+// PrepareGrant creates the group key once, before any agents connect.
+func PrepareGrant(m Manifest, expires time.Time) (*Protection, *Grant, error) {
 	var manifest bytes.Buffer
 	if err := m.Write(&manifest); err != nil {
 		return nil, nil, err
@@ -65,6 +75,19 @@ func NewGrant(m Manifest, expires time.Time, signer crypto.Signer) (*Protection,
 	if err != nil {
 		return nil, nil, err
 	}
+	return p, &Grant{payload: g}, nil
+}
+
+// Sign returns a v2 announcement bound to the serving TLS certificate.
+func (a *Grant) Sign(signer crypto.Signer) ([]byte, error) {
+	if signer == nil {
+		return nil, errors.New("missing multicast signing key")
+	}
+	algorithm, err := grantAlgorithm(signer.Public())
+	if err != nil {
+		return nil, err
+	}
+	g := a.payload
 	data := g.signed()
 	hash := crypto.Hash(0)
 	if algorithm != x509.PureEd25519 {
@@ -74,16 +97,16 @@ func NewGrant(m Manifest, expires time.Time, signer crypto.Signer) (*Protection,
 	}
 	g.Signature, err = signer.Sign(rand.Reader, data, hash)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	wire, err := json.Marshal(g)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(wire) > grantLimit {
-		return nil, nil, errors.New("multicast grant exceeds size limit")
+		return nil, errors.New("multicast grant exceeds size limit")
 	}
-	return p, wire, nil
+	return wire, nil
 }
 
 // ReadGrant authenticates the announcement against the verified TLS peer and
