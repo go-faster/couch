@@ -66,6 +66,13 @@ func TestKindInstall(t *testing.T) {
 
 func newKindScenario(t *testing.T) *scenario {
 	t.Helper()
+	s := prepareKindScenario(t)
+	s.installCouch()
+	return s
+}
+
+func prepareKindScenario(t *testing.T) *scenario {
+	t.Helper()
 	lab := newLab(t, 2)
 	// Use a registry address reachable by host-network pods and kubelet.
 	ip := mustCommand(t, "docker", "inspect", lab.registry, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
@@ -78,7 +85,6 @@ func newKindScenario(t *testing.T) *scenario {
 	for _, worker := range lab.receivers {
 		s.configureRegistry(worker)
 	}
-	s.installCouch()
 	return s
 }
 
@@ -163,14 +169,18 @@ func (s *scenario) installIdentities() {
 	s.t.Helper()
 	lab := s.lab
 	// Regenerate the lab identities with the node names used by the DaemonSet.
-	lab.issueCertificates(s.t)
+	caKey := lab.issueCertificates(s.t)
 	for _, name := range []string{"ca.pem", "operator.pem", "operator.key"} {
 		lab.copyFile(s.t, lab.sender, name)
 	}
-	s.kubectl("create", "secret", "generic", "couch-coordinator-tls",
-		"--from-file=tls.crt="+filepath.Join(lab.dir, "daemon.pem"),
-		"--from-file=tls.key="+filepath.Join(lab.dir, "daemon.key"),
-		"--from-file=ca.crt="+filepath.Join(lab.dir, "ca.pem"))
+	if s.certManager {
+		s.installIssuer(caKey)
+	} else {
+		s.kubectl("create", "secret", "generic", "couch-coordinator-tls",
+			"--from-file=tls.crt="+filepath.Join(lab.dir, "daemon.pem"),
+			"--from-file=tls.key="+filepath.Join(lab.dir, "daemon.key"),
+			"--from-file=ca.crt="+filepath.Join(lab.dir, "ca.pem"))
+	}
 
 	const dir = "/etc/couch/agent"
 	for _, worker := range lab.receivers {
@@ -206,15 +216,31 @@ func (s *scenario) installOverlay() string {
 	require.NoError(s.t, err)
 
 	overlay := filepath.Join(lab.dir, "install")
-	require.NoError(s.t, os.CopyFS(filepath.Join(overlay, "base"), os.DirFS("../../deploy/kubernetes")))
+	require.NoError(s.t, os.CopyFS(filepath.Join(overlay, "kubernetes"), os.DirFS("../../deploy/kubernetes")))
+	base := "kubernetes"
+	if s.certManager {
+		base = "kubernetes-cert-manager"
+		require.NoError(s.t, os.CopyFS(filepath.Join(overlay, base), os.DirFS("../../deploy/kubernetes-cert-manager")))
+	}
 	config := fmt.Sprintf(`apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- base
+- %s
 images:
 - name: ghcr.io/go-faster/couch
   newTag: %s
-`, lab.name)
+`, base, lab.name)
+	if s.certManager {
+		config += fmt.Sprintf(`patches:
+  - target:
+      kind: Certificate
+      name: couch-coordinator
+    patch: |-
+      - op: add
+        path: /spec/ipAddresses
+        value: ["%s"]
+`, lab.ip)
+	}
 	require.NoError(s.t, os.WriteFile(filepath.Join(overlay, "kustomization.yaml"), []byte(config), 0o600))
 	return overlay
 }

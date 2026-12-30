@@ -65,6 +65,24 @@ spec:
               readOnly: true
       volumes:
         - name: tls
+          {{- if .Values.tls.caConfigMap }}
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: {{ required "tls.secretName is required" .Values.tls.secretName | quote }}
+                  items:
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+              - configMap:
+                  name: {{ .Values.tls.caConfigMap | quote }}
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+          {{- else }}
           secret:
             secretName: {{ required "tls.secretName is required" .Values.tls.secretName }}
             defaultMode: 0440
+          {{- end }}

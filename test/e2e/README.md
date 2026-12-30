@@ -47,6 +47,18 @@ image tag and submits another request. It verifies that uninstall removes
 the operator and its RBAC while retaining requests, the CRD, the TLS Secret
 and the coordinator journal.
 
+## Verify cert-manager issuance and renewal
+
+Download the cert-manager v1.22.0 release manifest and preload the matching
+controller, webhook and cainjector images on the Docker host. The test
+installs them into an isolated kind cluster, creates a disposable issuer
+and checks image prewarming before and after certificate renewal.
+
+```sh
+COUCH_E2E=1 COUCH_TEST_CERT_MANAGER=/path/to/cert-manager.yaml \
+  go test -tags=integration -run '^TestCertManager$' -v -count=1 -timeout=15m ./test/e2e
+```
+
 ## Verify etcd failover
 
 Provide the Linux `etcd` and `etcdctl` binaries in the same directory.

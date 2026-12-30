@@ -57,6 +57,28 @@ account. The CRD, requests, external Secret, coordinator journal and
 prewarmed images remain. Reinstalling the operator resumes existing requests.
 Deleting the CRD removes all ImagePrewarm objects in every namespace.
 
+## Use cert-manager
+
+With the [coordinator overlay](kubernetes.md#issue-the-coordinator-certificate-with-cert-manager),
+install the chart from this checkout and set the issuer and trust bundle.
+The chart requests a client certificate for `spiffe://couch/operator/prewarm`
+and mounts it from the resulting Secret. Set `tls.operatorID` to preserve an
+existing identity when changing the Helm release name.
+
+```sh
+helm upgrade --install prewarm deploy/helm/couch-operator \
+  --namespace couch-system --wait --timeout 2m \
+  --set-string image.tag="$COUCH_TAG" \
+  --set-string coordinator.url="$COORDINATOR" \
+  --set-string tls.issuerRef.name=couch-issuer \
+  --set-string tls.caConfigMap=couch-ca
+```
+
+For a cluster-wide issuer set `tls.issuerRef.kind=ClusterIssuer`. Use a
+dedicated issuer and limit who can request Couch identities. For external
+credentials, leave `tls.issuerRef.name` empty and supply `tls.secretName`.
+The optional `tls.caConfigMap` also works with an existing Secret.
+
 ## Run the operator directly
 
 Install the [CRD](../deploy/helm/couch-operator/crds/imageprewarm.yaml) and

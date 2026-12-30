@@ -19,14 +19,15 @@ import (
 )
 
 type scenario struct {
-	t         *testing.T
-	lab       *lab
-	dir       string
-	socket    string
-	collector string
-	window    string
-	etcd      string
-	origin    string
+	t           *testing.T
+	lab         *lab
+	dir         string
+	socket      string
+	collector   string
+	window      string
+	etcd        string
+	certManager bool
+	origin      string
 }
 
 func newScenario(t *testing.T, lab *lab, name string) *scenario {

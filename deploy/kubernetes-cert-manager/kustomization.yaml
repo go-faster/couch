@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../kubernetes
+  - certificate.yaml
+  - service.yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: couch-coordinator
+        namespace: couch-system
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: tls
+                secret: null
+                projected:
+                  defaultMode: 0440
+                  sources:
+                    - secret:
+                        name: couch-coordinator-tls
+                        items:
+                          - key: tls.crt
+                            path: tls.crt
+                          - key: tls.key
+                            path: tls.key
+                    - configMap:
+                        name: couch-ca
+                        items:
+                          - key: ca.crt
+                            path: ca.crt
