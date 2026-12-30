@@ -17,6 +17,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/planner"
 )
 
 type cluster struct {
@@ -119,6 +120,9 @@ func (j *lostReply) Save(ctx context.Context, state jobs.Checkpoint) error {
 func TestEtcdTransactions(t *testing.T) {
 	c := testCluster(t)
 	first := c.leader(t, c.campaign(t))
+	w := httptest.NewRecorder()
+	first.Guard(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequestWithContext(c.ctx, http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
 	initial, err := first.Load(c.ctx)
 	require.NoError(t, err)
 	outcomes := make(chan error, 2)
@@ -153,10 +157,33 @@ func TestEtcdTransactions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, state.Jobs, recovered.Jobs)
 	require.Equal(t, commit, recovered.Commit)
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	first.Guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("stale handler executed") })).
 		ServeHTTP(w, httptest.NewRequestWithContext(c.ctx, http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestEtcdCheckpointLimits(t *testing.T) {
+	c := testCluster(t)
+	j := c.leader(t, c.campaign(t))
+	state, err := j.Load(c.ctx)
+	require.NoError(t, err)
+	require.ErrorContains(t, j.CheckFetch(c.ctx, j.Epoch(), planner.Fetch{}), "missing shared scheduler")
+	state.Commit = strings.Repeat("x", maxCheckpointSize)
+	require.ErrorIs(t, j.Save(c.ctx, state), errCheckpointSize)
+	unchanged, err := j.Load(c.ctx)
+	require.NoError(t, err)
+	require.Empty(t, unchanged.Commit)
+	require.Equal(t, state.Version, unchanged.Version)
+	state.Version = j.version(-1)
+	require.ErrorContains(t, j.Save(c.ctx, state), "invalid etcd checkpoint revision")
+
+	for _, invalid := range []string{"{", state.Commit} {
+		_, err = c.client.Put(c.ctx, j.key, invalid)
+		require.NoError(t, err)
+		_, err = j.Load(c.ctx)
+		require.Error(t, err)
+	}
 }
 
 func TestEtcdReelection(t *testing.T) {
