@@ -26,7 +26,7 @@ type cluster struct {
 	ctx    context.Context
 }
 
-func testCluster(t *testing.T) cluster {
+func testClient(t *testing.T) *clientv3.Client {
 	t.Helper()
 	endpoints := os.Getenv("COUCH_TEST_ETCD_ENDPOINTS")
 	if endpoints == "" {
@@ -34,6 +34,13 @@ func testCluster(t *testing.T) cluster {
 	}
 	client, err := clientv3.New(clientv3.Config{Endpoints: strings.Split(endpoints, ","), DialTimeout: 5 * time.Second})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return client
+}
+
+func testCluster(t *testing.T) cluster {
+	t.Helper()
+	client := testClient(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	prefix := "/couch-test/" + rand.Text()
 	t.Cleanup(func() {
@@ -42,7 +49,6 @@ func testCluster(t *testing.T) cluster {
 		defer stop()
 		_, err := client.Delete(cleanup, prefix+"/", clientv3.WithPrefix())
 		require.NoError(t, err)
-		require.NoError(t, client.Close())
 	})
 	return cluster{client: client, prefix: prefix, ctx: ctx}
 }

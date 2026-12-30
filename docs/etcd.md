@@ -85,5 +85,8 @@ COUCH_TEST_ETCD_ENDPOINTS=http://127.0.0.1:2379,http://127.0.0.1:3379,http://127
 Use a disposable cluster. Tests create unique prefixes and remove them
 afterward. They cover concurrent claims, a lost commit response, lease
 revocation, election key deletion, surviving fetches and cast expiry.
+`TestEtcdCrashDuringStart` kills a separate scheduler after etcd commits
+the cast but before `Start` returns. The standby recovers the reservation
+after lease expiry and refuses a duplicate start.
 The [image delivery lab](../test/e2e/README.md#verify-etcd-failover)
 also kills a live coordinator during acquisition and multicast.

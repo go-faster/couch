@@ -3,31 +3,33 @@
 package jobsetcd
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
 
+	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/internal/jobscheduler"
 	"github.com/go-faster/couch/planner"
 )
 
-func TestEtcdSharedRecovery(t *testing.T) {
-	c := testCluster(t)
-	now := time.Now().UTC()
+func openShared(t *testing.T, ctx context.Context, journal jobs.Journal) *jobscheduler.Scheduler {
+	t.Helper()
 	budget := planner.Budget{BitsPerSecond: 100_000_000, Slots: 1}
 	source := planner.Source{Owner: "sender", Locality: "lan", Origin: "registry", Rate: budget.BitsPerSecond, Lease: time.Minute}
 	cfg := planner.QueueConfig{
 		MaxTasks: 4, MaxSubscribers: 4, MaxFetches: 1, MaxBytes: 2 << 20,
 		MaxWait: time.Second, MaxRetries: 1, Retention: time.Minute,
 	}
-	open := func(j *Journal) *jobscheduler.Scheduler {
-		t.Helper()
-		s, err := jobscheduler.OpenScheduler(c.ctx, j, cfg, source, budget)
-		require.NoError(t, err)
-		return s
-	}
+	s, err := jobscheduler.OpenScheduler(ctx, journal, cfg, source, budget)
+	require.NoError(t, err)
+	return s
+}
+
+func sharedWork(now time.Time) (planner.Subscription, jobscheduler.Observation) {
+	budget := planner.Budget{BitsPerSecond: 100_000_000, Slots: 1}
 	key := planner.Blob{Scope: "test", Digest: digest.FromString("shared").String()}
 	job := planner.Subscription{
 		ID: "A", Receivers: []string{"a"}, Deadline: now.Add(time.Hour), RequireRegistration: true,
@@ -46,8 +48,17 @@ func TestEtcdSharedRecovery(t *testing.T) {
 		},
 		WireBytes: map[planner.Blob]uint64{key: 1<<20 + 1024},
 	}
+	return job, obs
+}
+
+func TestEtcdSharedRecovery(t *testing.T) {
+	c := testCluster(t)
+	now := time.Now().UTC()
+	job, obs := sharedWork(now)
+	key := job.Blobs[0].Blob
+	budget := obs.Domain.Nodes["sender"].Egress
 	first := c.leader(t, c.campaign(t))
-	s := open(first.Journal)
+	s := openShared(t, c.ctx, first.Journal)
 	require.NoError(t, s.Subscribe(c.ctx, now, job))
 	job.ID, job.Receivers = "B", []string{"a", "b"}
 	job.Deadline = now.Add(2 * time.Hour)
@@ -62,7 +73,7 @@ func TestEtcdSharedRecovery(t *testing.T) {
 	require.ErrorIs(t, first.CheckFetch(c.ctx, first.Epoch(), fetch), ErrLeadershipLost)
 	require.ErrorIs(t, second.CheckFetch(c.ctx, first.Epoch(), fetch), ErrLeadershipLost)
 	require.ErrorIs(t, s.Subscribe(c.ctx, now, job), ErrLeadershipLost)
-	s = open(second.Journal)
+	s = openShared(t, c.ctx, second.Journal)
 	batch, err = s.Reconcile(c.ctx, now, obs)
 	require.NoError(t, err)
 	require.Empty(t, batch.Fetches)
@@ -109,7 +120,7 @@ func TestEtcdSharedRecovery(t *testing.T) {
 	obs.Finished = []planner.Delivery{delivery}
 	_, err = s.Reconcile(c.ctx, now, obs)
 	require.ErrorIs(t, err, ErrLeadershipLost)
-	s = open(third.Journal)
+	s = openShared(t, c.ctx, third.Journal)
 	started, err := s.Start(c.ctx, now, delivery, []planner.Blob{key})
 	require.NoError(t, err)
 	require.False(t, started)
