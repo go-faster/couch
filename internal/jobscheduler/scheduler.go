@@ -149,6 +149,9 @@ func (s *Scheduler) Start(ctx context.Context, now time.Time, delivery planner.D
 	if err != nil || !started {
 		return false, err
 	}
+	if err := jobs.CheckAuthority(ctx, s.journal); err != nil {
+		return false, err
+	}
 	if !time.Now().Before(delivery.ExpiresAt) {
 		s.Notify()
 		return false, planner.ErrStaleDelivery

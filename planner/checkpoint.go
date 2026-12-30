@@ -47,6 +47,20 @@ type DeliveryCheckpoint struct {
 	Stopping bool `json:",omitempty"`
 }
 
+// AuthorizesFetch checks the full acquisition claim, including its expiry.
+func (c Checkpoint) AuthorizesFetch(now time.Time, fetch Fetch) bool {
+	return now.Before(fetch.ExpiresAt) && slices.ContainsFunc(c.Blobs, func(b BlobCheckpoint) bool {
+		return b.Fetch != nil && b.Fetch.matches(fetch)
+	})
+}
+
+// AuthorizesCast checks that this exact delivery has committed its start.
+func (c Checkpoint) AuthorizesCast(now time.Time, delivery Delivery) bool {
+	return now.Before(delivery.ExpiresAt) && slices.ContainsFunc(c.Deliveries, func(d DeliveryCheckpoint) bool {
+		return d.Running && !d.Stopping && d.Delivery.matches(delivery)
+	})
+}
+
 // Checkpoint returns a detached, deterministic copy of the scheduler state.
 func (s *Scheduler) Checkpoint() Checkpoint {
 	q := s.queue

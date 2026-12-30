@@ -38,12 +38,18 @@ func TestCheckpointReservations(t *testing.T) {
 	require.Len(t, batch.Fetches, 2)
 	first, second := batch.Fetches[0], batch.Fetches[1]
 	s = restore(t, s)
+	require.True(t, s.Checkpoint().AuthorizesFetch(now, first))
+	require.False(t, s.Checkpoint().AuthorizesFetch(first.ExpiresAt, first))
+	changed := first
+	changed.Source.Locality = "another"
+	require.False(t, s.Checkpoint().AuthorizesFetch(now, changed))
 	require.Empty(t, schedule(t, s, now, d, x, y, z).Fetches)
 	require.NoError(t, s.Complete(now, first, nil))
 	cache(d, "sender", x)
 	s = restore(t, s)
 	cast := prepareOne(t, schedule(t, s, now, d, x, y, z), "vm01")
 	s = restore(t, s)
+	require.False(t, s.Checkpoint().AuthorizesCast(now, cast))
 	started, err := s.Start(now, cast)
 	require.ErrorIs(t, err, planner.ErrUnverifiedDelivery)
 	require.False(t, started)
@@ -51,6 +57,9 @@ func TestCheckpointReservations(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, started)
 	s = restore(t, s)
+	require.True(t, s.Checkpoint().AuthorizesCast(now, cast))
+	require.False(t, s.Checkpoint().AuthorizesCast(cast.ExpiresAt, cast))
+	require.False(t, s.Checkpoint().AuthorizesFetch(now, first))
 	started, err = s.Start(now, cast)
 	require.NoError(t, err)
 	require.False(t, started)
