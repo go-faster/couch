@@ -45,10 +45,10 @@ For the [Grafana dashboard](telemetry.md#grafana-dashboard), add
 
 Upgrade with the same command and a new chart version. Helm installs the
 CRD on first install. Apply any later CRD changes separately before upgrading.
-After replacing the TLS Secret, restart the Deployment to reload the files.
+The operator picks up renewed credentials on its next request after the
+Secret volume updates.
 
 ```sh
-kubectl -n couch-system rollout restart deployment/couch-operator
 helm uninstall couch-operator --namespace couch-system --wait
 ```
 

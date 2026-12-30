@@ -11,7 +11,9 @@ Give each replica a containerd socket, registry access and an interface on
 the receivers' multicast network. Use the same group, rate, credentials
 policy and dedicated etcd prefix on every replica. Give the etcd identity
 read, write and watch access under that prefix and permission to manage
-leases. Use separate certificates for etcd and Couch.
+leases. Use separate certificates for etcd and Couch. The daemon checks
+the etcd TLS files once per second while connected. A valid replacement
+reopens the gRPC connection with the new credentials.
 
 ```sh
 couch daemon -listen 0.0.0.0:8443 -interface eth0 \

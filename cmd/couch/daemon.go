@@ -110,11 +110,11 @@ func daemon(ctx context.Context, args []string) error {
 		}
 	}
 	if *encrypt {
-		signer, ok := tlsConfig.Certificates[0].PrivateKey.(crypto.Signer)
+		_, ok := tlsConfig.Certificates[0].PrivateKey.(crypto.Signer)
 		if !ok {
 			return errors.New("encrypted multicast requires a signing certificate")
 		}
-		source.signer = signer
+		source.encrypted = true
 	}
 	source.fleet, err = fleetConfig.configure(tlsConfig, source.sender)
 	if err != nil {
@@ -175,9 +175,10 @@ func serveDaemon(ctx context.Context, listen string, tlsConfig *tls.Config, sour
 	if err != nil {
 		return fmt.Errorf("listen for jobs: %w", err)
 	}
+	server := newHTTPServer(handler)
 	if tlsConfig != nil {
-		listener = tls.NewListener(listener, tlsConfig)
+		listener = mtls.Listen(server, listener, tlsConfig)
 	}
 	zctx.From(ctx).Info("Coordinator listening", zap.String("address", listener.Addr().String()))
-	return runHTTP(ctx, newHTTPServer(handler), listener, service.Run)
+	return runHTTP(ctx, server, listener, service.Run)
 }

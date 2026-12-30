@@ -25,8 +25,7 @@ uses HTTPS for receivers that miss the probe.
 
 The coordinator encrypts multicast and signs each transfer announcement.
 The agents require protected image jobs. Only the assigned agents receive
-the transfer key over mTLS. Use a server certificate with a signing key
-and keep the same certificate throughout an active job.
+the transfer key over mTLS. Use a server certificate with a signing key.
 
 Issue a server certificate with a DNS or IP SAN matching the coordinator
 address. Issue separate client certificates from the same Couch CA.
@@ -113,9 +112,14 @@ kubectl -n couch-system rollout status deployment/couch-coordinator
 kubectl -n couch-system rollout status daemonset/couch-agent
 ```
 
-After updating certificates or configuration, restart the affected workload
-to reload its files and environment. Keep the `couch-jobs` ConfigMap across
-coordinator restarts.
+Mount the TLS directory as a whole so projected Secret updates reach the
+pods. The coordinator reloads certificates and trust roots on new TLS
+connections. Agents and operators check the files before each request and
+open a fresh connection after a change. A partially written key pair leaves
+the previous credentials in use until the replacement is readable.
+
+Restart workloads to change environment variables. Keep the `couch-jobs`
+ConfigMap across coordinator restarts.
 
 ## Prewarm a workload
 

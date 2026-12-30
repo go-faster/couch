@@ -44,8 +44,7 @@ func TestEtcdDaemon(t *testing.T) {
 	opts := etcdOptions{endpoints: server.URL, files: mtls.Files{CA: pemFile, Cert: pemFile, Key: keyFile}}
 	cfg, err := opts.config(t.Context())
 	require.NoError(t, err)
-	require.NotNil(t, cfg.TLS.RootCAs)
-	require.Len(t, cfg.TLS.Certificates, 1)
+	require.Len(t, cfg.DialOptions, 1)
 	opts.files.Key = ""
 	_, err = opts.config(t.Context())
 	require.ErrorContains(t, err, "load etcd TLS")

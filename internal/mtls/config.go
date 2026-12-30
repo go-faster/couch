@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sync"
+	"time"
 )
 
 // Files points to a TLS key pair and trust bundle.
@@ -21,39 +23,17 @@ func (f Files) Enabled() bool {
 	return f.Cert != "" || f.Key != "" || f.CA != ""
 }
 
-// Server loads verified client authentication for the daemon.
-func (f Files) Server() (*tls.Config, error) {
-	config, roots, err := f.load()
-	if err != nil {
-		return nil, err
-	}
-	config.ClientAuth = tls.RequireAndVerifyClientCert
-	config.ClientCAs = roots
-	return config, nil
-}
-
-// ClientTLS loads a client certificate and the trusted server roots.
-func (f Files) ClientTLS() (*tls.Config, error) {
-	config, roots, err := f.load()
-	if err != nil {
-		return nil, err
-	}
-	config.RootCAs = roots
-	return config, nil
-}
-
 // Client loads a client certificate and verifies the peer with the configured CA.
 func (f Files) Client() (*http.Client, error) {
 	if !f.Enabled() {
 		return http.DefaultClient, nil
 	}
-	config, err := f.ClientTLS()
+	reload, err := f.open(false)
 	if err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{TLSClientConfig: config, ForceAttemptHTTP2: true}
 	return &http.Client{
-		Transport: httpsTransport{transport},
+		Transport: &httpsTransport{reload: reload},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || req.URL.Host != via[0].URL.Host {
 				return http.ErrUseLastResponse
@@ -63,30 +43,63 @@ func (f Files) Client() (*http.Client, error) {
 	}, nil
 }
 
-func (f Files) load() (*tls.Config, *x509.CertPool, error) {
-	if f.Cert == "" || f.Key == "" || f.CA == "" {
-		return nil, nil, errors.New("TLS requires -tls-cert, -tls-key, and -tls-ca")
-	}
+func (f Files) load(server bool) (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(f.Cert, f.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load TLS key pair: %w", err)
+		return nil, fmt.Errorf("load TLS key pair: %w", err)
+	}
+	now := time.Now()
+	if now.Before(cert.Leaf.NotBefore) || !now.Before(cert.Leaf.NotAfter) {
+		return nil, errors.New("TLS certificate is outside its validity period")
 	}
 	pem, err := os.ReadFile(f.CA) // #nosec G304 -- Explicit operator-supplied CA bundle.
 	if err != nil {
-		return nil, nil, fmt.Errorf("read TLS CA bundle: %w", err)
+		return nil, fmt.Errorf("read TLS CA bundle: %w", err)
 	}
 	ca := x509.NewCertPool()
 	if !ca.AppendCertsFromPEM(pem) {
-		return nil, nil, errors.New("TLS CA bundle contains no certificates")
+		return nil, errors.New("TLS CA bundle contains no certificates")
 	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, ca, nil
+	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+	if server {
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+		cfg.ClientCAs = ca
+		cfg.SessionTicketsDisabled = true
+	} else {
+		cfg.RootCAs = ca
+	}
+	return cfg, nil
 }
 
-type httpsTransport struct{ *http.Transport }
+type httpsTransport struct {
+	reload    *reload
+	mu        sync.Mutex
+	transport *http.Transport
+	config    *tls.Config
+}
 
-func (t httpsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *httpsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" {
 		return nil, errors.New("mTLS requires HTTPS")
 	}
-	return t.Transport.RoundTrip(req)
+	t.mu.Lock()
+	config := t.reload.current()
+	if t.config != config {
+		if t.transport != nil {
+			t.transport.CloseIdleConnections()
+		}
+		t.config = config
+		t.transport = &http.Transport{TLSClientConfig: config.Clone(), ForceAttemptHTTP2: true}
+	}
+	transport := t.transport
+	t.mu.Unlock()
+	return transport.RoundTrip(req)
+}
+
+func (t *httpsTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.transport != nil {
+		t.transport.CloseIdleConnections()
+	}
 }

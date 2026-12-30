@@ -1,8 +1,6 @@
 package coordinator
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +15,9 @@ func TestProtectedSessionRequiresAuthentication(t *testing.T) {
 
 	m := newTestManifest(t)
 	m.Encrypted = true
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	_, err = NewSession(m, []string{"alice"})
+	_, err := NewSession(m, []string{"alice"})
 	require.Error(t, err)
-	s, err := NewProtectedSession(m, []string{"alice"}, time.Now().Add(time.Minute), key)
+	s, err := NewProtectedSession(m, []string{"alice"}, time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	handler := s.Handler(http.NotFoundHandler())
 	for _, path := range []string{"/v1/agents/alice/manifest", "/blobs/sha256:example"} {
