@@ -36,6 +36,7 @@ func (s *scenario) restartPreparation() {
 	require.Equal(s.t, jobs.Preparing, saved.Status.Phase)
 	require.Equal(s.t, want, saved.Status.ResolvedImage)
 	require.Nil(s.t, saved.Attempt)
+	s.startStandby("24")
 	require.NoError(s.t, daemon.stop("KILL"))
 
 	// Move the tag while the daemon is offline. The replacement deliberately
@@ -45,7 +46,7 @@ func (s *scenario) restartPreparation() {
 	mustCommand(s.t, "docker", "commit", "--change", `CMD ["/bin/sh", "-ec", "echo changed"]`, container, tag)
 	replacement := s.lab.pushFixture(s.t, tag, "replacement", s.lab.receivers)
 	require.NotEqual(s.t, fixture.image, replacement.image)
-	s.startDaemon("recovered", "4s", "24", "45s", false)
+	s.waitRecovery("24")
 	status := s.awaitStatus(job)
 	require.Equal(s.t, jobs.Complete, status.Phase, "%+v", status)
 	require.Equal(s.t, want, status.ResolvedImage)

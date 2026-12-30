@@ -22,7 +22,7 @@ Submit and inspect the job with the operator certificate. Each transfer has
 whether the sender actually cast that blob. A missed probe still selects
 authenticated HTTPS fallback. Use the coordinator for repair.
 
-The daemon flag works with serial jobs, the Kubernetes journal and shared
+The daemon flag works with serial jobs, the Kubernetes and etcd journals, and shared
 delivery. Agents understand both manifest versions by default. Update
 agents before enabling protected delivery. The requirement flag rejects
 plaintext jobs before joining the group. The standalone file commands use

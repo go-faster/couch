@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/go-faster/sdk/zctx"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 
 	"github.com/go-faster/couch/internal/cli"
 	"github.com/go-faster/couch/internal/containerdstore"
 	"github.com/go-faster/couch/internal/jobs"
+	"github.com/go-faster/couch/internal/jobsetcd"
 	"github.com/go-faster/couch/internal/jobskube"
 	"github.com/go-faster/couch/internal/mtls"
 	"github.com/go-faster/couch/internal/protocol"
@@ -36,6 +38,8 @@ func daemon(ctx context.Context, args []string) error {
 	journalName := flags.String("kube-journal", "", "use this Kubernetes ConfigMap as the durable job journal")
 	journalNamespace := flags.String("kube-namespace", "", "namespace of the Kubernetes job journal")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for the job journal (defaults to in-cluster credentials)")
+	var etcd etcdOptions
+	etcd.flags(flags)
 	var source imageSource
 	var fleetConfig fleetOptions
 	fleetConfig.flags(flags)
@@ -61,8 +65,17 @@ func daemon(ctx context.Context, args []string) error {
 	if *window < 0 || *window >= *jobTimeout {
 		return errors.New("coalescing window must be nonnegative and shorter than job timeout")
 	}
-	if *window > 0 && (!tlsFiles.Enabled() || *journalName != "") {
+	if *window > 0 && (!tlsFiles.Enabled() || *journalName != "" || etcd.endpoints != "") {
 		return errors.New("shared delivery requires mTLS and an in-memory scheduler")
+	}
+	if etcd.endpoints != "" && (*journalName != "" || !tlsFiles.Enabled()) {
+		return errors.New("etcd requires mTLS and a dedicated journal")
+	}
+	if etcd.endpoints == "" && (etcd.files.Enabled() || etcd.prefix != defaultEtcdPrefix || etcd.ttl != defaultEtcdTTL) {
+		return errors.New("etcd options require etcd-endpoints")
+	}
+	if *journalName == "" && (*journalNamespace != "" || *kubeconfig != "") {
+		return errors.New("kube-namespace and kubeconfig require kube-journal")
 	}
 	if *encrypt && !tlsFiles.Enabled() {
 		return errors.New("encrypted multicast requires mTLS")
@@ -107,6 +120,25 @@ func daemon(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if etcd.endpoints != "" {
+		cfg, err := etcd.config(ctx)
+		if err != nil {
+			return err
+		}
+		client, err := clientv3.New(cfg)
+		if err != nil {
+			return fmt.Errorf("open etcd: %w", err)
+		}
+		defer func() { _ = client.Close() }()
+		return jobsetcd.Run(ctx, client, etcd.prefix, etcd.ttl, func(term context.Context, journal *jobsetcd.Journal) error {
+			service, err := jobs.NewDurable(term, *jobTimeout, source.prepare, journal)
+			if err != nil {
+				return err
+			}
+			zctx.From(term).Info("Elected coordinator", zap.Int64("epoch", journal.Epoch()))
+			return serveDaemon(term, *listen, tlsConfig, source, service, journal)
+		})
+	}
 	service := jobs.New(*jobTimeout, source.prepare)
 	if *window > 0 {
 		service = jobs.NewShared(*jobTimeout, *window, source.prepareShared)
@@ -120,9 +152,11 @@ func daemon(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-	} else if *journalNamespace != "" || *kubeconfig != "" {
-		return errors.New("kube-namespace and kubeconfig require kube-journal")
 	}
+	return serveDaemon(ctx, *listen, tlsConfig, source, service, nil)
+}
+
+func serveDaemon(ctx context.Context, listen string, tlsConfig *tls.Config, source imageSource, service *jobs.Service, journal *jobsetcd.Journal) error {
 	handler := service.Handler()
 	if source.fleet != nil {
 		handler = source.fleet.registry.Handler(handler)
@@ -130,11 +164,14 @@ func daemon(ctx context.Context, args []string) error {
 	if signals := telemetry.From(ctx); signals != nil {
 		handler = signals.HTTP(handler)
 	}
+	if journal != nil {
+		handler = journal.Guard(handler)
+	}
 	if tlsConfig != nil {
 		handler = mtls.Authenticate(handler)
 	}
 	var lc net.ListenConfig
-	listener, err := lc.Listen(ctx, "tcp", *listen)
+	listener, err := lc.Listen(ctx, "tcp", listen)
 	if err != nil {
 		return fmt.Errorf("listen for jobs: %w", err)
 	}
