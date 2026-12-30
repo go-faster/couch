@@ -32,16 +32,25 @@ func (f Files) Server() (*tls.Config, error) {
 	return config, nil
 }
 
-// Client loads a client certificate and verifies the peer with the configured CA.
-func (f Files) Client() (*http.Client, error) {
-	if !f.Enabled() {
-		return http.DefaultClient, nil
-	}
+// ClientTLS loads a client certificate and the trusted server roots.
+func (f Files) ClientTLS() (*tls.Config, error) {
 	config, roots, err := f.load()
 	if err != nil {
 		return nil, err
 	}
 	config.RootCAs = roots
+	return config, nil
+}
+
+// Client loads a client certificate and verifies the peer with the configured CA.
+func (f Files) Client() (*http.Client, error) {
+	if !f.Enabled() {
+		return http.DefaultClient, nil
+	}
+	config, err := f.ClientTLS()
+	if err != nil {
+		return nil, err
+	}
 	transport := &http.Transport{TLSClientConfig: config, ForceAttemptHTTP2: true}
 	return &http.Client{
 		Transport: httpsTransport{transport},

@@ -84,10 +84,13 @@ func (s *Scheduler) Finish(now time.Time, d Delivery) error {
 
 func (s *Scheduler) matches(now time.Time, d Delivery) bool {
 	state, ok := s.active[d.Generation]
-	a := state.delivery.Assignment
-	return ok && now.Before(a.ExpiresAt) && a.Blob == d.Blob && a.Channel == d.Channel &&
-		a.Distributor == d.Distributor && a.BitsPerSecond == d.BitsPerSecond &&
-		a.ExpiresAt.Equal(d.ExpiresAt) && slices.Equal(a.Receivers, d.Receivers)
+	return ok && now.Before(state.delivery.ExpiresAt) && state.delivery.matches(d)
+}
+
+func (d Delivery) matches(other Delivery) bool {
+	return d.Generation == other.Generation && d.Blob == other.Blob && d.Channel == other.Channel &&
+		d.Distributor == other.Distributor && d.BitsPerSecond == other.BitsPerSecond &&
+		d.ExpiresAt.Equal(other.ExpiresAt) && slices.Equal(d.Receivers, other.Receivers)
 }
 
 // Cancel detaches a job. A running cast with a newly unauthorized target

@@ -47,6 +47,22 @@ image tag and submits another request. It verifies that uninstall removes
 the operator and its RBAC while retaining requests, the CRD, the TLS Secret
 and the coordinator journal.
 
+## Verify etcd failover
+
+Provide the Linux `etcd` and `etcdctl` binaries in the same directory.
+The lab runs a separate etcd process on the sender's loopback interface.
+
+```sh
+COUCH_E2E=1 COUCH_TEST_ETCD_BIN=/opt/etcd/etcd \
+  go test -tags=integration -run '^TestEtcdImageDelivery$' -v -count=1 -timeout=10m ./test/e2e
+```
+
+Two daemons share a control address and a source cache. The test waits for
+the standby to campaign, kills the active daemon, then checks recovery on
+both receivers. It interrupts an encrypted multicast cast and a registry
+layer fetch in separate runs. See [etcd coordination](../../docs/etcd.md)
+for the independent cluster tests.
+
 ## Compare delivery paths
 
 ```sh

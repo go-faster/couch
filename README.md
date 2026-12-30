@@ -122,8 +122,8 @@ go test -race -tags=integration ./...
 make fuzz
 ```
 
-For restart recovery with one scheduler, see the
-[Kubernetes journal walkthrough](docs/kubernetes-journal.md).
+For restart recovery, see the [Kubernetes journal](docs/kubernetes-journal.md)
+or [etcd coordinator failover](docs/etcd.md) with one elected replica.
 The opt-in [image delivery acceptance test](test/e2e/README.md) runs the full
 stack on isolated Linux nodes.
 

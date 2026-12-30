@@ -1,4 +1,4 @@
-package jobskube
+package jobscheduler
 
 import (
 	"context"
@@ -71,6 +71,33 @@ func schedulerFixture(t *testing.T, journal *memoryJournal) (*Scheduler, planner
 		WireBytes: map[planner.Blob]uint64{key: 128},
 	}
 	return s, job, obs
+}
+
+func TestSchedulerOwnership(t *testing.T) {
+	t.Parallel()
+	journal := &memoryJournal{}
+	s, job, _ := schedulerFixture(t, journal)
+	ctx := t.Context()
+	cfg, source, ingress := journal.state.Shared.Config, journal.state.Shared.Source, journal.state.Shared.Ingress
+	_, err := OpenScheduler(ctx, journal, planner.QueueConfig{}, source, ingress)
+	require.Error(t, err)
+	_, err = OpenScheduler(ctx, &memoryJournal{state: jobs.Checkpoint{Jobs: []jobs.Record{{}}}}, cfg, source, ingress)
+	require.ErrorContains(t, err, "serial jobs")
+	cfg.MaxSubscribers++
+	_, err = OpenScheduler(ctx, journal, cfg, source, ingress)
+	require.ErrorContains(t, err, "configuration changed")
+	cfg.MaxSubscribers--
+	_, err = OpenScheduler(ctx, journal, cfg, source, ingress)
+	require.NoError(t, err)
+	_, err = s.Checkpoint(ctx)
+	require.ErrorContains(t, err, "outside this authority")
+	require.ErrorContains(t, s.Subscribe(ctx, time.Now(), job), "outside this authority")
+	_, _, err = s.Cancel(ctx, time.Now(), job.ID)
+	require.ErrorContains(t, err, "outside this authority")
+	journal.state.Shared.Sequence = 0
+	journal.state.Shared.Jobs = []planner.JobCheckpoint{{}}
+	_, err = OpenScheduler(ctx, journal, cfg, source, ingress)
+	require.ErrorContains(t, err, "restore scheduler")
 }
 
 func TestLeaseExpiresDuringCommit(t *testing.T) {

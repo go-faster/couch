@@ -19,6 +19,14 @@ type Journal interface {
 	Save(context.Context, Checkpoint) error
 }
 
+// CheckAuthority revalidates an elected journal immediately before dispatch.
+func CheckAuthority(ctx context.Context, journal Journal) error {
+	if fenced, ok := journal.(interface{ Check(context.Context) error }); ok {
+		return fenced.Check(ctx)
+	}
+	return nil
+}
+
 // Checkpoint holds one scheduling authority, either serial jobs or shared work.
 type Checkpoint struct {
 	Version string              `json:"-"`

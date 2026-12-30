@@ -25,6 +25,7 @@ type scenario struct {
 	socket    string
 	collector string
 	window    string
+	etcd      string
 	origin    string
 }
 
@@ -92,18 +93,32 @@ func (s *scenario) startAgent(r receiver, socket, namespace string) {
 
 func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback bool) *nodeProcess {
 	s.t.Helper()
+	p := s.launchDaemon(name, ready, rate, deadline, capFallback)
+	s.waitDaemon()
+	return p
+}
+
+func (s *scenario) launchDaemon(name, ready, rate, deadline string, capFallback bool) *nodeProcess {
+	s.t.Helper()
 	args := []string{couchBinary, "daemon", "-listen", "0.0.0.0:8443", "-interface", "eth0", "-fec",
 		"-containerd-socket", s.socket, "-containerd-namespace", "couch", "-ready-timeout", ready,
 		"-rate", rate, "-job-timeout", deadline, "-registry-hosts", s.origin, "-registry-http-host", s.origin}
 	if capFallback {
 		args = append(args, "-limit-fallback")
 	}
-	if s.window != "" {
+	switch {
+	case s.window != "":
 		args = append(args, "-coalesce-window", s.window, "-encrypt-multicast")
-	} else {
+	case s.etcd != "":
+		args = append(args, "-etcd-endpoints", s.etcd, "-etcd-prefix", s.dir, "-etcd-ttl", "3", "-encrypt-multicast")
+	default:
 		args = append(args, "-kube-journal", journalName, "-kube-namespace", "default", "-kubeconfig", "/etc/kubernetes/admin.conf")
 	}
-	p := s.startCouch(s.lab.sender, name, append(args, tlsFlags("daemon")...)...)
+	return s.startCouch(s.lab.sender, name, append(args, tlsFlags("daemon")...)...)
+}
+
+func (s *scenario) waitDaemon() {
+	s.t.Helper()
 	waitFor(s.t, 30*time.Second, "Couch mTLS control endpoint", func(ctx context.Context) (bool, error) {
 		_, err := s.status(ctx, s.lab.address+"/v1/jobs/e2e-readiness")
 		if err != nil && strings.Contains(err.Error(), "HTTP 404") {
@@ -111,7 +126,6 @@ func (s *scenario) startDaemon(name, ready, rate, deadline string, capFallback b
 		}
 		return false, err
 	})
-	return p
 }
 
 func (s *scenario) startCouch(node, name string, args ...string) *nodeProcess {
@@ -270,8 +284,15 @@ func (s *scenario) blockMulticast() {
 
 func (s *scenario) journalRecord(job string) jobs.Record {
 	s.t.Helper()
-	checkpoint, err := s.lab.journal.Load(s.t.Context())
-	require.NoError(s.t, err)
+	var checkpoint jobs.Checkpoint
+	if s.etcd != "" {
+		raw := s.etcdGet(s.t.Context(), s.dir+"/checkpoint", "--print-value-only")
+		require.NoError(s.t, json.Unmarshal([]byte(raw), &checkpoint))
+	} else {
+		var err error
+		checkpoint, err = s.lab.journal.Load(s.t.Context())
+		require.NoError(s.t, err)
+	}
 	id := job[strings.LastIndexByte(job, '/')+1:]
 	i := slices.IndexFunc(checkpoint.Jobs, func(r jobs.Record) bool { return r.Status.ID == id })
 	require.GreaterOrEqual(s.t, i, 0, "job %s is missing from the journal", id)
@@ -296,8 +317,9 @@ func (s *scenario) restart() jobs.Status {
 	})
 	previous := s.journalRecord(job).Attempt
 	require.NotNil(s.t, previous)
+	s.startStandby("64")
 	require.NoError(s.t, daemon.stop("KILL"))
-	s.startDaemon("recovered", "4s", "64", "45s", false)
+	s.waitRecovery("64")
 	require.True(s.t, time.Now().Before(previous.ExpiresAt), "daemon restarted after the original reservation expired")
 	recovered, err := s.status(s.t.Context(), job)
 	require.NoError(s.t, err)

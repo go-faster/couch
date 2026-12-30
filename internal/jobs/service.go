@@ -248,6 +248,9 @@ func (s *Service) execute(parent context.Context, entry *job) (retErr error) {
 		}
 		entry.record = next
 	}
+	if err := CheckAuthority(ctx, s.journal); err != nil {
+		return errors.Join(err, delivery.Close())
+	}
 	if err := ctx.Err(); err != nil {
 		return s.finishPreparation(parent, entry, errors.Join(err, delivery.Close()))
 	}

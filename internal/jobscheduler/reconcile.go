@@ -1,4 +1,4 @@
-package jobskube
+package jobscheduler
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/go-faster/couch/internal/jobs"
 	"github.com/go-faster/couch/planner"
 )
 
@@ -64,6 +65,9 @@ func (s *Scheduler) reconcile(ctx context.Context, now time.Time, observed Obser
 		return err
 	})
 	if err != nil {
+		return planner.ScheduleBatch{}, err
+	}
+	if err := jobs.CheckAuthority(ctx, s.journal); err != nil {
 		return planner.ScheduleBatch{}, err
 	}
 	return liveCommands(batch, time.Now()), nil
