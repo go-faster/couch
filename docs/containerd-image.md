@@ -65,6 +65,9 @@ registry.
 
 ## Run a persistent agent with mTLS
 
+See [certificate generation](certificates.md) for a standalone CA or
+per-node cert-manager requests.
+
 Use a fleet CA to issue the daemon a server certificate for its HTTPS host.
 Issue client certificates with a Couch URI SAN for each role. A receiver
 named `receiver` uses `spiffe://couch/agent/receiver`. An operator uses a

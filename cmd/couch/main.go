@@ -39,6 +39,8 @@ func run(ctx context.Context, args []string) error {
 		return errors.New("expected a command")
 	}
 	switch args[0] {
+	case "cert":
+		return certificate(args[1:], os.Stdout)
 	case "prepare":
 		return prepare(ctx, args[1:])
 	case "distributor":
@@ -69,7 +71,7 @@ func run(ctx context.Context, args []string) error {
 }
 
 func usage() {
-	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|cancel|agent|prepare|distributor|coordinator|serve|version> [flags]")
+	_, _ = fmt.Fprintln(os.Stderr, "Usage: couch <daemon|submit|status|cancel|agent|prepare|distributor|coordinator|serve|cert|version> [flags]")
 }
 
 func interfaceByName(name string) (*net.Interface, error) {
